@@ -1,5 +1,7 @@
 # Automated behavior checks and line coverage
 
+Tests are separated by component and by test class. `test_companion.py` and `test_scheduler_worker.py` contain isolated unit tests with mocked desktop, transport and worker dependencies. `test_tracker.py`, `test_editing.py`, `test_reminders.py` and `test_scheduler.py` exercise real temporary SQLite databases and are database integration tests. `test_http.py` exercises local HTTP transport and is an integration suite. In `test_runtime.py`, `RuntimeTest` validates lifecycle with mocked server/worker and temporary storage, `MoreHTTPTest` covers additional HTTP integration paths, and `CompanionEntryTest` checks the entry point with desktop and transport dependencies mocked. The combined test count is not described as a pure unit-test count.
+
 Run `python tools/test_coverage.py` from the repository root. Python standard-library unittest and trace are used; no runtime dependencies or AI calls are added. The command fails if tests fail or either `app/main.py` or `companion/windows_alerts.py` falls below 100% executable-line coverage. The same gate runs on Python 3.11–3.13 and in Podman. Annotated reports are written to `coverage-report/` (ignored by git). Thread tracing includes HTTP request-handler and concurrent edit tests.
 
 For the original 42-test baseline, run `python tools/test_coverage.py --baseline --fail-under 0 --output baseline-report`. The baseline omits companion, scheduler-worker and runtime tests added by this feature. Local Python 3.12 baseline: 92% app line coverage, companion not exercised.
