@@ -21,3 +21,7 @@ Create a GitHub bug issue with reproduction, expected/actual behavior and valida
 Each Feature branch owns `.feature-docs/FEATURE.md`: scope, every feature, behavior, files, configuration, tests, limitations, linked issues and PRs. This document must never be present in the final stage/master trees.
 
 Before merging, save the document's exact content, remove it in a feature-branch commit, verify the PR file list and passing checks, then merge. Restore the document on the retained feature branch immediately after merge. Do not delete the feature branch. This preserves the document there without placing it in the final integration/release tree. Git history may still contain earlier documentation commits; this is a branch-content requirement, not a confidentiality boundary. Never rely on .gitignore or export-ignore to exclude tracked files from merges.
+
+## Required feature tests
+
+Every new feature implementation must include relevant unit tests in the same pull request. Keep isolated unit tests distinguishable from database, HTTP and other integration tests. Assert expected behavior, edge cases and failure paths; do not add tests solely to inflate coverage. Add regression tests for bug fixes. Required CI and the current 100% source-line coverage gate for app/main.py and companion/windows_alerts.py must pass before merging. Extend the coverage gate to newly introduced application modules as part of the feature. Line coverage is not branch coverage or a substitute for behavior assertions.
