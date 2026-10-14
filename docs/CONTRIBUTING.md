@@ -2,7 +2,7 @@
 
 Repository name: Project-Athena.
 
-- `master`: completed releases. The initial tracker foundation is its first commit.
+- `master`: completed releases. The first commit bootstraps the README; features enter through reviewed PRs.
 - `stage`: integration and validation branch, initially matching master.
 - `Feature/<feature-name>`: every subsequent change starts on a feature branch; no direct development commits to master or stage.
 - Open a feature pull request against stage for integration checks.
@@ -10,3 +10,14 @@ Repository name: Project-Athena.
 - CI pipeline work currently lives on `Feature/ci-pipeline`. It has passed local Python checks; GitHub and Podman checks still need execution.
 
 Once repository access is available, configure master and stage protections to require pull requests and passing checks. Do not claim protection is active before the GitHub settings have been applied. No automatic merge or local deployment is enabled by this starter.
+
+
+## Bug traceability
+
+Create a GitHub bug issue with reproduction, expected/actual behavior and validation before committing a fix. Reference each issue in the fix commit and PR. Include regression tests. Close issues only after the fix is validated and merged to stage; stage merges do not auto-close issues when master remains the default branch.
+
+## Feature-only documentation
+
+Each Feature branch owns `.feature-docs/FEATURE.md`: scope, every feature, behavior, files, configuration, tests, limitations, linked issues and PRs. This document must never be present in the final stage/master trees.
+
+Before merging, save the document's exact content, remove it in a feature-branch commit, verify the PR file list and passing checks, then merge. Restore the document on the retained feature branch immediately after merge. Do not delete the feature branch. This preserves the document there without placing it in the final integration/release tree. Git history may still contain earlier documentation commits; this is a branch-content requirement, not a confidentiality boundary. Never rely on .gitignore or export-ignore to exclude tracked files from merges.

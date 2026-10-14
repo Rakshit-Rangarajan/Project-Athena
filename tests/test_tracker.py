@@ -26,6 +26,19 @@ class TrackerTest(unittest.TestCase):
         with self.assertRaises(ValueError): m.add_task({'title':'','due':''})
         with self.assertRaises(ValueError): m.add_task({'title':'x','status':'done'})
         with self.assertRaises(ValueError): m.set_status(999,'completed')
+    def test_connection_closed(self):
+        with m.connect() as db:
+            db.execute('SELECT 1')
+        import sqlite3
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute('SELECT 1')
+    def test_failed_transaction_rolls_back(self):
+        with self.assertRaises(RuntimeError):
+            with m.connect() as db:
+                db.execute("INSERT INTO phrases VALUES ('rollback','all')")
+                raise RuntimeError('abort')
+        with m.connect() as db:
+            self.assertIsNone(db.execute("SELECT intent FROM phrases WHERE phrase='rollback'").fetchone())
     def test_identity_does_not_change_records(self):
         task=m.add_task({'title':'Keep this'})
         previous=m.identity

@@ -9,6 +9,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.12', '3.13']
     steps:
@@ -28,3 +29,15 @@ jobs:
         run: podman build -t localhost/personal-assistant:ci -f Containerfile .
       - name: Run tests inside image
         run: podman run --rm -v "$PWD/tests:/opt/assistant/tests:ro" localhost/personal-assistant:ci python -m unittest discover -s tests -v
+
+  branch-document-policy:
+    runs-on: ubuntu-latest
+    if: github.ref_name == 'stage' || github.ref_name == 'master' || github.base_ref == 'stage' || github.base_ref == 'master'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exclude feature-only documentation from integration
+        run: |
+          if [ -n "$(git ls-files .feature-docs)" ]; then
+            echo "Remove feature-only documentation before integration."
+            exit 1
+          fi
