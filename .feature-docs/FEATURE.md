@@ -1,0 +1,3 @@
+# Unit-test coverage
+
+Behavior tests and standard-library line coverage for app/main.py and companion/windows_alerts.py. No production code changes or AI calls. Stage prerequisites integrated from 7d02786a3c431fb8fd0930145b8c94159b4520f2. Original baseline: 42 tests; 92% app coverage and no companion execution. Added tests validate companion callbacks/actions/retries/timing, scheduler retries/stopping, HTTP command paths, runtime cleanup and CLI validation. CI gates 100% source-line coverage per application file, not branch coverage. Native UI/audio validation and browser automation remain deferred. Retain branch and restore this exact document after an approved stage merge.
