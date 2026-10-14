@@ -79,15 +79,33 @@ class EditingTest(unittest.TestCase):
         self.assertIn('Edited manually',page)
 
     def test_reminder_history_and_deadline_guard(self):
+        m.plan_reminder(self.task,'2026-10-16T12:00:00+00:00')
         with m.connect() as db:
-            db.executescript('CREATE TABLE reminder_plans(task_id INTEGER,deadline TEXT); CREATE TABLE reminder_log(id INTEGER PRIMARY KEY,task_id INTEGER,event TEXT,happened TEXT);')
-            db.execute('INSERT INTO reminder_plans VALUES (?,?)',(self.task,'2026-10-16T12:00:00+00:00'))
             db.execute('INSERT INTO reminder_log(task_id,event,happened) VALUES (?,?,?)',(self.task,'Snoozed','2026-10-14T12:00:00+00:00'))
-        with self.assertRaises(ValueError): m.edit_task(self.task,self.fields(due='2026-10-17'),0)
-        m.edit_task(self.task,self.fields(title='Allowed'),0)
+        with self.assertRaises(ValueError): m.edit_task(self.task,self.fields(due='2026-10-17'),m.get_task(self.task)['version'])
+        m.edit_task(self.task,self.fields(title='Allowed'),m.get_task(self.task)['version'])
         self.assertIn('Snoozed',[e['event'] for e in m.task_timeline(self.task)])
 
     def test_timeline_is_isolated(self):
         other=m.add_task({'title':'Other'})
         m.set_status(other,'blocked')
         self.assertEqual(len(m.task_timeline(self.task)),1)
+
+
+    def test_reminder_reschedule_invalidates_edit_issue_15(self):
+        m.plan_reminder(self.task,'2026-10-16T12:00:00+00:00')
+        row=m.get_task(self.task)
+        fields=self.fields(title='Stale')
+        m.plan_reminder(self.task,'2026-10-16T13:00:00+00:00')
+        with self.assertRaises(m.EditConflict):
+            m.edit_task(self.task,fields,row['version'])
+        self.assertEqual(m.get_task(self.task)['title'],'Original')
+        self.assertEqual(m.get_task(self.task)['version'],row['version']+1)
+
+    def test_edit_preserves_existing_desktop_alert(self):
+        m.plan_reminder(self.task,'2026-10-14T00:00:00+00:00')
+        m.alert_snapshot()
+        m.alert_action(self.task,'2026-10-14T00:00:00+00:00','dismiss')
+        m.edit_task(self.task,self.fields(title='New title'),m.get_task(self.task)['version'])
+        self.assertEqual(m.alert_snapshot()['alerts'],[])
+        self.assertIn('Desktop alert dismiss',[e['event'] for e in m.task_timeline(self.task)])

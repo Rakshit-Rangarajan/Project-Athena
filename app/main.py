@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
@@ -48,6 +49,13 @@ def initialize():
             db.execute('INSERT OR IGNORE INTO preferences VALUES (?,?)', (key,value))
         if 'version' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
             db.execute('ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 0')
+        db.executescript('''CREATE TABLE IF NOT EXISTS reminder_plans (
+        task_id INTEGER PRIMARY KEY REFERENCES tasks(id), deadline TEXT NOT NULL,
+        urgency TEXT NOT NULL, snoozed_until TEXT NOT NULL DEFAULT '',
+        updated TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reminder_log (
+        id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, event TEXT NOT NULL,
+        happened TEXT NOT NULL);''')
 
 class EditConflict(ValueError):
     pass
@@ -105,6 +113,127 @@ def task_detail(task_id):
     body += '<label>Evidence / notes<textarea name="notes" rows="5" maxlength="10000">' + esc(row['notes']) + '</textarea></label><button>Save changes</button>'
     history = ''.join('<li><time>' + esc(dt.datetime.fromisoformat(e['happened']).astimezone(ZoneInfo(preferences()['timezone'])).isoformat(timespec='seconds')) + '</time><p>' + esc(e['event']) + '</p></li>' for e in task_timeline(task_id))
     return '<a href="/?view=all">Back to commitments</a><h2>Edit commitment</h2><p>Status: ' + esc(row['status']) + '</p>' + form('/edit', body) + '<h2>Activity timeline</h2><ol>' + history + '</ol>'
+
+def initialize_alerts():
+    with connect() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS alert_state (task_id INTEGER PRIMARY KEY, deadline TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0)")
+        for key, value in [('snooze_minutes', '10'), ('repeat_minutes', '5')]:
+            db.execute('INSERT OR IGNORE INTO preferences VALUES (?,?)', (key, value))
+
+
+def alert_snapshot(now=None):
+    now = now or utc_now()
+    initialize_alerts()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        rows = db.execute("SELECT t.id,t.title,t.status,p.deadline,p.snoozed_until FROM tasks t JOIN reminder_plans p ON t.id=p.task_id").fetchall()
+        result = []
+        for row in rows:
+            state = db.execute('SELECT * FROM alert_state WHERE task_id=?', (row['id'],)).fetchone()
+            if state is None or state['deadline'] != row['deadline']:
+                db.execute('INSERT OR REPLACE INTO alert_state VALUES (?,?,0)', (row['id'], row['deadline']))
+                dismissed = False
+            else:
+                dismissed = bool(state['dismissed'])
+            if row['status'] == 'completed' or dismissed or instant(row['deadline']) > now:
+                continue
+            if row['snoozed_until'] and instant(row['snoozed_until']) > now:
+                continue
+            result.append(dict(row))
+        prefs = dict(db.execute('SELECT key,value FROM preferences'))
+    return {'alerts': result, 'snooze_minutes': int(prefs['snooze_minutes']), 'repeat_minutes': int(prefs['repeat_minutes'])}
+
+
+def alert_action(task_id, deadline, action):
+    initialize_alerts()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        plan = db.execute('SELECT deadline FROM reminder_plans WHERE task_id=?', (task_id,)).fetchone()
+        if not plan or plan['deadline'] != deadline:
+            raise ValueError('Reminder changed; refresh the alert.')
+        if action == 'dismiss':
+            db.execute('INSERT OR REPLACE INTO alert_state VALUES (?,?,1)', (task_id, deadline))
+        elif action == 'snooze':
+            minutes = int(db.execute("SELECT value FROM preferences WHERE key='snooze_minutes'").fetchone()[0])
+            until = (utc_now() + dt.timedelta(minutes=minutes)).isoformat()
+            db.execute('UPDATE reminder_plans SET snoozed_until=? WHERE task_id=?', (until,task_id))
+            db.execute('INSERT OR REPLACE INTO alert_state VALUES (?,?,0)', (task_id, deadline))
+        else:
+            raise ValueError('Unknown alert action.')
+        db.execute('INSERT INTO reminder_log(task_id,event,happened) VALUES (?,?,?)', (task_id, 'Desktop alert ' + action, utc_now().isoformat()))
+
+
+def scheduler(stop):
+    while not stop.is_set():
+        try:
+            alert_snapshot()
+        except sqlite3.Error:
+            pass  # Next tick retries; no records are marked delivered.
+        stop.wait(5)
+
+
+def utc_now():
+    return dt.datetime.now(dt.timezone.utc)
+
+def instant(value):
+    parsed = dt.datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError('Timestamp must include a UTC offset.')
+    return parsed.astimezone(dt.timezone.utc)
+
+def plan_reminder(task_id, deadline, urgency='normal', now=None):
+    if urgency not in ('normal', 'urgent'):
+        raise ValueError('Choose normal or urgent urgency.')
+    deadline = instant(deadline).isoformat()
+    now = now or utc_now()
+    with connect() as db:
+        if not db.execute('SELECT id FROM tasks WHERE id=?', (task_id,)).fetchone():
+            raise ValueError('Task was not found.')
+        db.execute('INSERT OR REPLACE INTO reminder_plans VALUES (?,?,?,?,?)',
+                   (task_id, deadline, urgency, '', now.isoformat()))
+        db.execute('UPDATE tasks SET due=?,version=version+1 WHERE id=?',
+                   (instant(deadline).astimezone(ZoneInfo(preferences()['timezone'])).date().isoformat(), task_id))
+        db.execute('INSERT INTO reminder_log(task_id,event,happened) VALUES (?,?,?)',
+                   (task_id, 'Deadline and urgency set explicitly', now.isoformat()))
+
+def snooze_reminder(task_id, minutes, now=None):
+    if not 1 <= minutes <= 1440:
+        raise ValueError('Snooze must be between 1 and 1440 minutes.')
+    now = now or utc_now()
+    until = (now + dt.timedelta(minutes=minutes)).isoformat()
+    with connect() as db:
+        if db.execute('UPDATE reminder_plans SET snoozed_until=? WHERE task_id=?',
+                      (until, task_id)).rowcount != 1:
+            raise ValueError('Set a reminder deadline first.')
+        db.execute('INSERT INTO reminder_log(task_id,event,happened) VALUES (?,?,?)',
+                   (task_id, 'Snoozed until ' + until, now.isoformat()))
+
+def reminders(now=None):
+    now = now or utc_now()
+    with connect() as db:
+        rows = [dict(r) for r in db.execute('''SELECT t.*, p.deadline, p.urgency,
+        p.snoozed_until FROM tasks t JOIN reminder_plans p ON t.id=p.task_id
+        WHERE t.status != 'completed' ORDER BY p.deadline''')]
+    result = []
+    for row in rows:
+        if row['snoozed_until'] and instant(row['snoozed_until']) > now:
+            continue
+        remaining = instant(row['deadline']) - now
+        lead = dt.timedelta(hours=2 if row['urgency'] == 'urgent' else 24)
+        if remaining > lead:
+            continue
+        level = 'overdue' if remaining <= dt.timedelta(0) else ('due soon' if remaining <= dt.timedelta(hours=1) else 'check-in')
+        row['level'] = level
+        row['reason'] = 'Based on your saved deadline and urgency; progress has not been inferred.'
+        result.append(row)
+    return result
+
+def reminder_panel():
+    cards = ''
+    for row in reminders():
+        local = instant(row['deadline']).astimezone(ZoneInfo(preferences()['timezone']))
+        cards += '<article><div><span class="status ' + ('blocked' if row['level']=='overdue' else 'waiting') + '">' + esc(row['level']) + '</span><h3>' + esc(row['title']) + '</h3><p>Deadline: ' + esc(local.isoformat(timespec='minutes')) + '</p><p>' + esc(row['reason']) + '</p></div>' + form('/snooze', '<input type="hidden" name="id" value="' + str(row['id']) + '"><label>Snooze minutes<input type="number" name="minutes" min="1" max="1440" value="30" required></label><button>Snooze</button>') + '</article>'
+    return '<h2>Reminder inbox</h2>' + (cards or '<p>No reminders due. Set a deadline below to schedule a check-in.</p>')
 
 def preferences():
     with connect() as db:
@@ -171,13 +300,14 @@ def render(view='today',notice='',command_rows=None,task_id=None):
         overdue=r['due'] and r['due']<today() and r['status']!='completed'
         cards+=f'''<article><div><span class="category">{esc(r['kind'])} · {esc(r['owner'] or 'Owner unset')}</span>
         <h3>{esc(r['title'])}</h3><a href="/task?id={r['id']}">Edit and view history</a><p>{esc(r['notes'])}</p><span class="due">{('Overdue · ' if overdue else '')+esc(r['due'] or 'No deadline')}</span></div>
-        <div class="task-action"><span class="status {esc(r['status'].replace(' ','-'))}">{esc(r['status'])}</span>'''+form('/status',f'<input type="hidden" name="id" value="{r["id"]}"><select aria-label="Task status" name="status">{options(STATUSES,r["status"])}</select><button>Update</button>')+'</div></article>'
+        <div class="task-action"><span class="status {esc(r['status'].replace(' ','-'))}">{esc(r['status'])}</span>'''+form('/status',f'<input type="hidden" name="id" value="{r["id"]}"><select aria-label="Task status" name="status">{options(STATUSES,r["status"])}</select><button>Update</button>')+form('/reminder',f'<input type="hidden" name="id" value="{r["id"]}"><label>Deadline with UTC offset<input name="deadline" placeholder="2026-10-14T18:00:00+05:30" required></label><label>Urgency<select name="urgency">{options(("normal","urgent"))}</select></label><button>Set / reschedule reminder</button>')+'</div></article>'
     if not cards:
         cards='<div class="empty">No commitments in this view. Add a task, or use All commitments to see undated work.</div>'
-    titles={'today':'Today','all':'All commitments','waiting':'Waiting for','settings':'Settings'}
+    titles={'reminders':'Reminders','today':'Today','all':'All commitments','waiting':'Waiting for','settings':'Settings'}
     with connect() as db:
         aliases=list(db.execute('SELECT phrase,intent FROM phrases ORDER BY phrase'))
     settings=form('/settings',f'<label>Call me<input name="preferred_user_name" value="{esc(prefs["preferred_user_name"])}"></label><label>Timezone<input name="timezone" value="{esc(prefs["timezone"])}"></label><button>Save preferences</button>')
+    settings+=form('/alert-settings',f'<label>Snooze minutes<input name="snooze_minutes" type="number" min="1" max="1440" value="{esc(prefs.get("snooze_minutes","10"))}" required></label><label>Sound repeat minutes<input name="repeat_minutes" type="number" min="1" max="1440" value="{esc(prefs.get("repeat_minutes","5"))}" required></label><button>Save alert settings</button>')
     settings+='<h3>Command aliases</h3><p>Aliases route to saved task queries. They do not grant service access.</p><ul>'+''.join(f'<li>{esc(r[0])} → {esc(r[1])}</li>' for r in aliases)+'</ul>'
     settings+=form('/phrase','<label>Phrase<input name="phrase" required maxlength="240"></label><label>Action<select name="intent">'+options(INTENTS)+'</select></label><button>Save alias</button>')
     settings+='<h3>Optional capabilities</h3><p>Wake word: unavailable / off. Microphone capture: unavailable / off. Ollama, Vertex AI, Outlook, Jira, Azure DevOps and Teams: not configured. No audio is captured and no content is sent to a model.</p><p>Rename the assistant in assistant_identity.json; restart to apply. The default wake keyword will use that name when the add-on is implemented.</p>'
@@ -186,7 +316,7 @@ def render(view='today',notice='',command_rows=None,task_id=None):
     return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Project {esc(name)}</title>
     <style>
     :root{{color-scheme:light;--ink:#20343e;--muted:#526671;--accent:#166459;--line:#d8e0de}}*{{box-sizing:border-box}}body{{margin:0;background:#f4f5ef;color:var(--ink);font:16px 'Aptos','Noto Sans',sans-serif}}header{{padding:24px 5%;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}}.brand{{font:700 26px 'Palatino Linotype',serif;letter-spacing:-.6px}}.mode{{font-size:13px;color:var(--accent)}}nav{{padding:20px 5%;display:flex;gap:12px;flex-wrap:wrap}}a{{color:var(--ink)}}nav a{{text-decoration:none;padding:10px 18px;border-radius:6px}}nav a.active{{background:var(--ink);color:white}}main{{max-width:1400px;margin:auto;padding:20px 5% 60px}}.eyebrow{{text-transform:uppercase;letter-spacing:2px;color:var(--accent);font-size:12px}}h1{{font:500 46px 'Palatino Linotype',serif;margin:12px 0}}h2{{font-size:21px}}h3{{margin:8px 0;font-size:19px}}p{{color:var(--muted);line-height:1.6;overflow-wrap:anywhere}}.layout{{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:28px}}.panel{{background:white;border:1px solid var(--line);border-radius:10px;padding:24px}}article{{display:flex;justify-content:space-between;gap:20px;padding:24px 0;border-bottom:1px solid var(--line)}}article p{{white-space:pre-wrap}}.category,.due{{font-size:13px;color:var(--muted)}}.task-action{{min-width:145px}}.status{{display:inline-block;border-radius:4px;background:#edf1ee;padding:6px 10px;font-size:12px}}.waiting{{background:#fff0ca;color:#725112}}.blocked{{background:#fae0dc;color:#8c3323}}.completed{{background:#dceee0;color:#205e34}}.in-progress{{background:#dceaf6;color:#285375}}label{{display:block;margin:16px 0 6px;font-size:13px}}input,select,textarea{{width:100%;margin-top:7px;border:1px solid #b4c4c1;border-radius:5px;padding:11px;font:inherit;background:white;color:var(--ink)}}button{{background:var(--accent);border:0;border-radius:5px;color:white;padding:12px 18px;margin-top:14px;font:inherit;cursor:pointer}}.pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px}}.notice{{padding:14px;background:#e3ede6;margin-bottom:20px;border-radius:6px}}.empty{{padding:40px 0;color:var(--muted)}}:focus-visible{{outline:3px solid #b26328;outline-offset:3px}}footer{{padding-top:25px;font-size:12px;color:var(--muted)}}@media(max-width:850px){{.layout{{grid-template-columns:1fr}}h1{{font-size:36px}}article{{flex-direction:column}}header{{gap:15px}}}}
-    </style><header><div class="brand">{esc(name)}<span class="mode"> / personal workspace</span></div><div class="mode">Local tracker · voice off</div></header><nav>'''+''.join(f'<a class="{"active" if view==v else ""}" href="/?view={v}">{label}</a>' for v,label in titles.items())+f'''</nav><main><div class="eyebrow">Project {esc(name)} / first working build</div><h1>{esc(titles.get(view,'Commitments'))}</h1><p>{esc(('Hello, '+prefs['preferred_user_name']+'. ') if prefs['preferred_user_name'] else '')}Keep promises visible. Close them when delivery is confirmed.</p>{f'<div class="notice" role="status">{esc(notice)}</div>' if notice else ''}<div class="layout"><section class="panel">{task_detail(task_id) if task_id is not None else settings if view=='settings' else cards}</section><aside class="panel"><h2>Quick capture</h2>{add}<h2>Ask your tracker</h2>{command_form}<p>Today includes overdue tasks and tasks due today. Undated tasks remain in All commitments.</p></aside></div><footer>Persistent local storage · manual status changes · no automatic messages or recording. Typography uses installed fonts; bundled design fonts remain a release task.</footer></main></html>'''
+    </style><header><div class="brand">{esc(name)}<span class="mode"> / personal workspace</span></div><div class="mode">Local tracker · voice off</div></header><nav>'''+''.join(f'<a class="{"active" if view==v else ""}" href="/?view={v}">{label}</a>' for v,label in titles.items())+f'''</nav><main><div class="eyebrow">Project {esc(name)} / first working build</div><h1>{esc(titles.get(view,'Commitments'))}</h1><p>{esc(('Hello, '+prefs['preferred_user_name']+'. ') if prefs['preferred_user_name'] else '')}Keep promises visible. Close them when delivery is confirmed.</p>{f'<div class="notice" role="status">{esc(notice)}</div>' if notice else ''}<div class="layout"><section class="panel">{task_detail(task_id) if task_id is not None else settings if view=='settings' else reminder_panel() if view=='reminders' else cards}</section><aside class="panel"><h2>Quick capture</h2>{add}<h2>Ask your tracker</h2>{command_form}<p>Today includes overdue tasks and tasks due today. Undated tasks remain in All commitments.</p></aside></div><footer>Persistent local storage · manual status changes · no automatic messages or recording. Typography uses installed fonts; bundled design fonts remain a release task.</footer></main></html>'''
 
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -206,13 +336,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.safe_request(): return self.send(403,'Invalid host')
         url=urlparse(self.path)
+        if url.path=='/alerts': return self.send(200,json.dumps(alert_snapshot()),'application/json')
+        if url.path=='/companion-token': return self.send(200,json.dumps({'csrf':TOKEN}),'application/json')
         if url.path=='/health': return self.send(200,'{"status":"ok"}','application/json')
         if url.path=='/task':
             try: return self.send(200,render('all',task_id=int(parse_qs(url.query).get('id',[''])[0])))
             except (ValueError,KeyError): return self.send(404,'Task was not found.')
         if url.path!='/': return self.send(404,'Not found')
         view=parse_qs(url.query).get('view',['today'])[0]
-        if view not in ('today','all','waiting','settings'): view='today'
+        if view not in ('today','all','waiting','settings','reminders'): view='today'
         self.send(200,render(view))
     def do_POST(self):
         if not self.safe_request(): return self.send(403,'Invalid host')
@@ -221,12 +353,21 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<20000: return self.send(413,'Request size rejected')
             fields={k:v[0] for k,v in parse_qs(self.rfile.read(size).decode(),keep_blank_values=True).items()}
             if not secrets.compare_digest(fields.get('csrf','').encode(),TOKEN.encode()): return self.send(403,'Invalid form token')
-            if self.path=='/tasks': add_task(fields)
+            if self.path=='/alert-action': alert_action(int(fields['id']),fields['deadline'],fields['action'])
+            elif self.path=='/alert-settings':
+                values={key:int(fields[key]) for key in ('snooze_minutes','repeat_minutes')}
+                if any(not 1<=v<=1440 for v in values.values()): raise ValueError('Choose 1–1440 minutes.')
+                initialize_alerts()
+                with connect() as db:
+                    for key,value in values.items(): db.execute('UPDATE preferences SET value=? WHERE key=?',(str(value),key))
+            elif self.path=='/tasks': add_task(fields)
             elif self.path=='/status': set_status(int(fields['id']),fields['status'])
             elif self.path=='/edit':
                 task_id=int(fields['id'])
                 edit_task(task_id,fields,int(fields['version']))
                 self.send_response(303); self.send_header('Location',f'/task?id={task_id}'); self.end_headers(); return
+            elif self.path=='/reminder': plan_reminder(int(fields['id']),fields['deadline'],fields.get('urgency','normal'))
+            elif self.path=='/snooze': snooze_reminder(int(fields['id']),int(fields['minutes']))
             elif self.path=='/settings':
                 ZoneInfo(fields['timezone'])
                 with connect() as db:
@@ -246,15 +387,20 @@ class Handler(BaseHTTPRequestHandler):
 
 def run():
     initialize()
+    initialize_alerts()
     port=int(os.environ.get('ASSISTANT_PORT','49173'))
     if port in (3000,8000,5678,8765): raise SystemExit('Choose an uncommon port.')
     bind=os.environ.get('ASSISTANT_BIND','127.0.0.1')
     try: server=ThreadingHTTPServer((bind,port),Handler)
     except OSError as exc: raise SystemExit(f'Port {port} unavailable; set ASSISTANT_PORT to another free port. {exc}')
     print(f'Project {identity()["agent_name"]}: http://127.0.0.1:{port}',flush=True)
+    stop=threading.Event()
+    worker=threading.Thread(target=scheduler,args=(stop,),daemon=True)
+    worker.start()
     try: server.serve_forever()
     except KeyboardInterrupt: pass
-    finally: server.server_close()
+    finally:
+        stop.set(); worker.join(timeout=10); server.server_close()
 
 if __name__=='__main__': run()
 

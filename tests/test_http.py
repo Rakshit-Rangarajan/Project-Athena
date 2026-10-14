@@ -60,6 +60,36 @@ class HTTPTest(unittest.TestCase):
         self.assertFalse(any(r['title']=='undated' for r in m.tasks('today')))
 
 
+    def test_reminder_routes_and_validation(self):
+        task=m.add_task({'title':'Scheduled'})
+        self.assertEqual(self.request('/reminder',{'csrf':m.TOKEN,'id':task,'deadline':'2026-10-15T18:00:00+05:30','urgency':'normal'})[0],303)
+        self.assertEqual(self.request('/snooze',{'csrf':m.TOKEN,'id':task,'minutes':'30'})[0],303)
+        self.assertEqual(self.request('/snooze',{'csrf':m.TOKEN,'id':task,'minutes':'0'})[0],400)
+        self.assertEqual(self.request('/reminder',{'csrf':m.TOKEN,'id':task,'deadline':'2026-10-15T18:00'})[0],400)
+        self.assertEqual(self.request('/?view=reminders')[0],200)
+        self.assertEqual(self.request('/snooze',{'id':task,'minutes':'30'})[0],403)
+
+    def test_alert_settings_and_companion_flow(self):
+        import json
+        task=m.add_task({'title':'Overdue'})
+        deadline='2020-01-01T00:00:00+00:00'
+        m.plan_reminder(task,deadline)
+        self.assertEqual(len(json.loads(self.request('/alerts')[1])['alerts']),1)
+        token=json.loads(self.request('/companion-token')[1])['csrf']
+        fields={'csrf':token,'snooze_minutes':'20','repeat_minutes':'7'}
+        self.assertEqual(self.request('/alert-settings',fields)[0],303)
+        self.assertEqual(m.preferences()['repeat_minutes'],'7')
+        fields['repeat_minutes']='0'
+        self.assertEqual(self.request('/alert-settings',fields)[0],400)
+        self.assertEqual(m.preferences()['snooze_minutes'],'20')
+        action={'csrf':token,'id':task,'deadline':deadline,'action':'dismiss'}
+        self.assertEqual(self.request('/alert-action',{**action,'csrf':'bad'})[0],403)
+        self.assertEqual(self.request('/alert-action',action)[0],303)
+        self.assertEqual(json.loads(self.request('/alerts')[1])['alerts'],[])
+        self.assertEqual(m.tasks()[0]['status'],'open')
+        self.assertEqual(self.request('/companion-token',host='attacker.example')[0],403)
+
+
     def test_task_details_and_edit_routes(self):
         task=m.add_task({'title':'Before'})
         self.assertEqual(self.request(f'/task?id={task}')[0],200)
@@ -73,3 +103,12 @@ class HTTPTest(unittest.TestCase):
         self.assertEqual(self.request('/edit',dict(fields,version=1,title=''))[0],400)
         self.assertEqual(self.request('/edit',dict(fields,csrf='bad'))[0],403)
         self.assertEqual(m.get_task(task)['title'],'After')
+
+    def test_reminder_reschedule_rejects_old_http_edit(self):
+        task=m.add_task({'title':'Original'})
+        m.plan_reminder(task,'2026-10-16T12:00:00+00:00')
+        old=m.get_task(task)
+        fields=dict(old,csrf=m.TOKEN,title='Stale')
+        self.assertEqual(self.request('/reminder',{'csrf':m.TOKEN,'id':task,'deadline':'2026-10-16T13:00:00+00:00'})[0],303)
+        self.assertEqual(self.request('/edit',fields)[0],409)
+        self.assertEqual(m.get_task(task)['title'],'Original')
