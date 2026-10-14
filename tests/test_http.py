@@ -88,3 +88,27 @@ class HTTPTest(unittest.TestCase):
         self.assertEqual(json.loads(self.request('/alerts')[1])['alerts'],[])
         self.assertEqual(m.tasks()[0]['status'],'open')
         self.assertEqual(self.request('/companion-token',host='attacker.example')[0],403)
+
+
+    def test_task_details_and_edit_routes(self):
+        task=m.add_task({'title':'Before'})
+        self.assertEqual(self.request(f'/task?id={task}')[0],200)
+        for url in ['/task?id=999','/task','/task?id=bad']:
+            self.assertEqual(self.request(url)[0],404)
+        fields={'csrf':m.TOKEN,'id':task,'version':0,'title':'After','kind':'request','owner':'Alex','due':'','notes':'Evidence'}
+        status,_,headers=self.request('/edit',fields)
+        self.assertEqual(status,303)
+        self.assertEqual(headers['Location'],f'/task?id={task}')
+        self.assertEqual(self.request('/edit',fields)[0],409)
+        self.assertEqual(self.request('/edit',dict(fields,version=1,title=''))[0],400)
+        self.assertEqual(self.request('/edit',dict(fields,csrf='bad'))[0],403)
+        self.assertEqual(m.get_task(task)['title'],'After')
+
+    def test_reminder_reschedule_rejects_old_http_edit(self):
+        task=m.add_task({'title':'Original'})
+        m.plan_reminder(task,'2026-10-16T12:00:00+00:00')
+        old=m.get_task(task)
+        fields=dict(old,csrf=m.TOKEN,title='Stale')
+        self.assertEqual(self.request('/reminder',{'csrf':m.TOKEN,'id':task,'deadline':'2026-10-16T13:00:00+00:00'})[0],303)
+        self.assertEqual(self.request('/edit',fields)[0],409)
+        self.assertEqual(m.get_task(task)['title'],'Original')
