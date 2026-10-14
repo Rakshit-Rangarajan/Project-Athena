@@ -49,3 +49,7 @@ python -m unittest discover -s tests -v
 ```
 
 The project intentionally uses no frontend JavaScript and no external Python packages for its core. Voice will need separate recognition models and a Python desktop companion. Do not enable background audio or transmit enterprise content while those components are unconfigured.
+
+## GitHub version control and CI
+
+`.github/workflows/ci.yml` runs Python tests on pushes and pull requests and builds/tests the Podman image. It does not deploy the app or upload task databases. CI is prepared but has not run on GitHub yet. Continuous deployment to your PC will need a target OS and a locally configured runner; no hosted deployment is configured.
