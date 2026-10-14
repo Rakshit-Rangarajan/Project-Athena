@@ -36,8 +36,8 @@ trace.CoverageResults(counts=filtered).write_results(show_missing=True,summary=T
 coverage_passed=True
 for path in sorted(targets):
     # Use the same executable-line definition as the standard-library trace report.
-    # Bytecode may include synthetic line 0; it is not a source-code line.
-    executable={line for line in trace._find_executable_linenos(path) if line>0}
+    # Bytecode may include synthetic None/0 metadata, which is not a source line.
+    executable={line for line in trace._find_executable_linenos(path) if isinstance(line,int) and line>0}
     covered={line for (filename,line),count in filtered.items() if filename==path and count>0}
     missing=sorted(executable-covered)
     percentage=100.0*len(executable & covered)/len(executable) if executable else 100.0
