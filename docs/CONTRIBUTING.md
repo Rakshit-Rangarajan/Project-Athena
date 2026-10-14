@@ -4,10 +4,10 @@ Repository name: Project-Athena.
 
 - `master`: completed releases. The first commit bootstraps the README; features enter through reviewed PRs.
 - `stage`: integration and validation branch, initially matching master.
-- `Feature/<feature-name>`: every subsequent change starts on a feature branch; no direct development commits to master or stage.
+- `Feature/<feature-name>`: every subsequent feature branches from the latest master after stage has been promoted; no branching new features from stage; no direct development commits to master or stage.
 - Open a feature pull request against stage for integration checks.
 - Once the feature is complete and stage passes validation, open a release pull request from stage to master. Merge only completed work with passing checks.
-- CI pipeline work currently lives on `Feature/ci-pipeline`. It has passed local Python checks; GitHub and Podman checks still need execution.
+- CI pipeline work currently lives on `Feature/ci-pipeline`. Its 13 regression tests, Python 3.11–3.13 checks and Podman checks passed before integration.
 
 Once repository access is available, configure master and stage protections to require pull requests and passing checks. Do not claim protection is active before the GitHub settings have been applied. No automatic merge or local deployment is enabled by this starter.
 
