@@ -58,3 +58,33 @@ class HTTPTest(unittest.TestCase):
         m.add_task({'title':'undated'})
         self.assertEqual([r['due'] for r in m.tasks() if r['title']=='compact'],['2026-10-14'])
         self.assertFalse(any(r['title']=='undated' for r in m.tasks('today')))
+
+
+    def test_reminder_routes_and_validation(self):
+        task=m.add_task({'title':'Scheduled'})
+        self.assertEqual(self.request('/reminder',{'csrf':m.TOKEN,'id':task,'deadline':'2026-10-15T18:00:00+05:30','urgency':'normal'})[0],303)
+        self.assertEqual(self.request('/snooze',{'csrf':m.TOKEN,'id':task,'minutes':'30'})[0],303)
+        self.assertEqual(self.request('/snooze',{'csrf':m.TOKEN,'id':task,'minutes':'0'})[0],400)
+        self.assertEqual(self.request('/reminder',{'csrf':m.TOKEN,'id':task,'deadline':'2026-10-15T18:00'})[0],400)
+        self.assertEqual(self.request('/?view=reminders')[0],200)
+        self.assertEqual(self.request('/snooze',{'id':task,'minutes':'30'})[0],403)
+
+    def test_alert_settings_and_companion_flow(self):
+        import json
+        task=m.add_task({'title':'Overdue'})
+        deadline='2020-01-01T00:00:00+00:00'
+        m.plan_reminder(task,deadline)
+        self.assertEqual(len(json.loads(self.request('/alerts')[1])['alerts']),1)
+        token=json.loads(self.request('/companion-token')[1])['csrf']
+        fields={'csrf':token,'snooze_minutes':'20','repeat_minutes':'7'}
+        self.assertEqual(self.request('/alert-settings',fields)[0],303)
+        self.assertEqual(m.preferences()['repeat_minutes'],'7')
+        fields['repeat_minutes']='0'
+        self.assertEqual(self.request('/alert-settings',fields)[0],400)
+        self.assertEqual(m.preferences()['snooze_minutes'],'20')
+        action={'csrf':token,'id':task,'deadline':deadline,'action':'dismiss'}
+        self.assertEqual(self.request('/alert-action',{**action,'csrf':'bad'})[0],403)
+        self.assertEqual(self.request('/alert-action',action)[0],303)
+        self.assertEqual(json.loads(self.request('/alerts')[1])['alerts'],[])
+        self.assertEqual(m.tasks()[0]['status'],'open')
+        self.assertEqual(self.request('/companion-token',host='attacker.example')[0],403)
