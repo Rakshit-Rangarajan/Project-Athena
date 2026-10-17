@@ -1,3 +1,7 @@
+# Direct stdio adapter reference
+
+For native host-to-Podman uploads and Claude Code/Vertex transport, use [HOST_CONNECTOR.md](HOST_CONNECTOR.md). This document describes the lower-level direct stdio CLI, which writes its own configured local SQLite database.
+
 # Local MCP setup and one-batch sync
 
 This increment extends evidence ingestion with a Python stdio client and setup CLI. It supports an explicitly selected Claude Code `mcpServers` entry using the **2025-06-18 handshake protocol over stdio**. It does not claim compatibility with every MCP server. HTTP, SSE, WebSocket, browser OAuth, plugin expansion, credential helpers and newer-only protocol versions are not implemented. A server that negotiates another version is rejected. The actual Outlook/Calendar configuration has not been supplied or tested.

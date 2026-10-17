@@ -1,5 +1,7 @@
 # Owner login and Podman self-hosting
 
+For the current easy setup, use [QUICK_SETUP.md](QUICK_SETUP.md). The Compose commands below are the advanced alternative and use a different volume/container name. Do not mix them with the wizard instance.
+
 The first login option is one local owner account, as requested. There is no public signup, shared default password, external identity provider or AI authentication call. Tasks belong to that owner; this is not multi-user tenancy. New app startup requires an owner. Existing tracker data is preserved in the same volume. Stop other containers using that volume before running setup or upgrade commands.
 
 ## Windows / local Podman
@@ -12,7 +14,7 @@ podman compose -f deploy/compose.yaml run --rm --no-deps assistant python -m app
 podman compose -f deploy/compose.yaml up -d
 ```
 
-The setup command prompts interactively for a passphrase twice (at least 14 characters). Use a terminal that supports interactive Compose input. Open `http://127.0.0.1:49173/login`. Sign out using the dashboard button. The container runs as UID 10001, with a read-only root filesystem, a persistent `/data` volume, a loopback-published port, and no new privileges. Compose restart policy is provided; Windows login/Podman-machine auto-start is a separate pending feature. A stopped Podman VM cannot run the container.
+The setup command prompts interactively for a passphrase twice (at least 14 characters). Use a terminal that supports interactive Compose input. Open `http://127.0.0.1:49173/login`. Sign out using the dashboard button. The container runs as UID 10001, with a read-only root filesystem, a persistent `/data` volume, a loopback-published port, and no new privileges. Compose restart policy is provided; The wizard now offers optional Windows sign-in startup; these Compose templates still require a separately managed launcher. A stopped Podman VM cannot run the container.
 
 For a different host port, set both configuration values before `up -d`:
 
