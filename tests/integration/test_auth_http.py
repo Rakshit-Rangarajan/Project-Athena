@@ -106,3 +106,12 @@ class AuthHTTPTest(unittest.TestCase):
             status,body,_=self.request('/')
             self.assertEqual(status,503)
             self.assertNotIn('PRIVATE COMMITMENT',body)
+
+    def test_backup_preview_uses_owner_session_csrf(self):
+        csrf=self.login()
+        status,page,_=self.request('/?view=backup')
+        self.assertEqual(status,200)
+        token=re.search('name="csrf" value="([^"]+)"',page).group(1)
+        self.assertEqual(token,csrf)
+        raw=self.request('/backup.json')[1]
+        self.assertEqual(self.request('/restore-preview',{'csrf':token,'backup':raw})[0],200)

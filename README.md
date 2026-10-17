@@ -52,3 +52,7 @@ The project intentionally uses no frontend JavaScript and no external Python pac
 
 `.github/workflows/ci.yml` runs Python tests on pushes and pull requests and builds/tests the Podman image. It does not deploy the app or upload task databases. CI runs on GitHub; inspect the current commit checks before release. Continuous deployment to your PC will need a target OS and a locally configured runner; no hosted deployment is configured.
 
+
+## Integrated workspace candidate
+
+Briefings, end-of-day summaries, search/saved views, task backup/restore, evidence review/source archives and separate meeting records are implemented in this stack component. See [workspace details](docs/WORKSPACE.md). Native model/MCP/voice execution and the guided setup wizard follow in separate stack components. Earlier “not implemented” notes above describe the previous baseline.

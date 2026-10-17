@@ -1,5 +1,7 @@
 """Deterministic local evidence ingestion; no network, model calls or task inference."""
 import datetime as dt
+import hashlib
+import json
 
 MAX_BATCH=1000
 
@@ -23,9 +25,13 @@ def normalize_record(record):
         raise ValueError('Evidence timestamp must include a UTC offset.')
     return {'external_id':external_id,'text':content,'occurred_at':parsed.astimezone(dt.timezone.utc).isoformat(),'source_ref':source_ref}
 
+def source_digest(record):
+    return hashlib.sha256(json.dumps([record['text'],record['source_ref'],record['occurred_at']],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
 def initialize(connect):
     with connect() as db:
-        db.executescript('''CREATE TABLE IF NOT EXISTS evidence_records (
+        db.executescript('''CREATE TABLE IF NOT EXISTS evidence_versions (provider TEXT NOT NULL,external_id TEXT NOT NULL,digest TEXT NOT NULL,text TEXT NOT NULL,occurred_at TEXT NOT NULL,source_ref TEXT NOT NULL,archived_at TEXT NOT NULL,PRIMARY KEY(provider,external_id,digest));
+        CREATE TABLE IF NOT EXISTS evidence_records (
         provider TEXT NOT NULL, external_id TEXT NOT NULL, text TEXT NOT NULL,
         occurred_at TEXT NOT NULL, source_ref TEXT NOT NULL,
         PRIMARY KEY(provider, external_id));
@@ -35,7 +41,11 @@ def initialize(connect):
         id INTEGER PRIMARY KEY, provider TEXT NOT NULL, added INTEGER NOT NULL,
         changed INTEGER NOT NULL, unchanged INTEGER NOT NULL, happened_at TEXT NOT NULL);''')
 
-def ingest_batch(connect, provider, records, cursor):
+        for row in db.execute('''SELECT r.* FROM evidence_records r WHERE NOT EXISTS (SELECT 1 FROM evidence_versions v WHERE v.provider=r.provider AND v.external_id=r.external_id AND v.text=r.text AND v.occurred_at=r.occurred_at AND v.source_ref=r.source_ref)''').fetchall():
+            record=dict(zip(('provider','external_id','text','occurred_at','source_ref'),row))
+            db.execute('INSERT OR IGNORE INTO evidence_versions VALUES (?,?,?,?,?,?,?)',(record['provider'],record['external_id'],source_digest(record),record['text'],record['occurred_at'],record['source_ref'],dt.datetime.now(dt.timezone.utc).isoformat()))
+
+def ingest_batch(connect, provider, records, cursor, expected_cursor=None):
     provider=provider_name(provider)
     cursor=text(cursor,'sync cursor',10000)
     if not isinstance(records,list) or len(records)>MAX_BATCH:
@@ -44,10 +54,14 @@ def ingest_batch(connect, provider, records, cursor):
     ids=[record['external_id'] for record in normalized]
     if len(set(ids))!=len(ids):
         raise ValueError('Duplicate external IDs within a batch are ambiguous.')
+    if expected_cursor is not None:text(expected_cursor,'expected cursor',10000)
     counts={'added':0,'changed':0,'unchanged':0}
     happened=dt.datetime.now(dt.timezone.utc).isoformat()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        if expected_cursor is not None:
+            current=db.execute('SELECT cursor FROM evidence_checkpoints WHERE provider=?',(provider,)).fetchone()
+            if (current[0] if current else '')!=expected_cursor:raise ValueError('Checkpoint changed during sync; retry from the latest cursor.')
         for record in normalized:
             old=db.execute('SELECT text,occurred_at,source_ref FROM evidence_records WHERE provider=? AND external_id=?',(provider,record['external_id'])).fetchone()
             values=(record['text'],record['occurred_at'],record['source_ref'])
@@ -58,6 +72,10 @@ def ingest_batch(connect, provider, records, cursor):
                 continue
             else:
                 counts['changed']+=1
+            if old is not None:
+                previous={'text':old[0],'occurred_at':old[1],'source_ref':old[2]}
+                db.execute('INSERT OR IGNORE INTO evidence_versions VALUES (?,?,?,?,?,?,?)',(provider,record['external_id'],source_digest(previous),*tuple(previous[key] for key in ('text','occurred_at','source_ref')),happened))
+            db.execute('INSERT OR IGNORE INTO evidence_versions VALUES (?,?,?,?,?,?,?)',(provider,record['external_id'],source_digest(record),record['text'],record['occurred_at'],record['source_ref'],happened))
             db.execute('''INSERT INTO evidence_records VALUES (?,?,?,?,?)
             ON CONFLICT(provider,external_id) DO UPDATE SET text=excluded.text,
             occurred_at=excluded.occurred_at, source_ref=excluded.source_ref''',
