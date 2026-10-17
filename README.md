@@ -34,13 +34,15 @@ After building the image, copy the `.volume` and `.container` Quadlet files from
 
 ## Not implemented yet
 
-Native Action Center notifications, model inference, MCP synchronization, reply detection, meeting recording/transcription, speech output, wake-word detection, theme switching, bundled fonts, exports and backups. Overdue scheduling, persistent snooze/dismissal, and the Windows companion are implemented; see docs/WINDOWS_ALERTS.md. No microphone is opened; no AI provider or work-service integration is connected. Settings label these capabilities unavailable rather than pretending they work.
+Native Action Center notifications, model inference, live MCP service wiring, reply detection, meeting recording/transcription, speech output, wake-word detection, theme switching, bundled fonts, exports and backups. Overdue scheduling, persistent snooze/dismissal, and the Windows companion are implemented; see docs/WINDOWS_ALERTS.md. No microphone is opened; no AI provider or work-service integration is connected. Settings label these capabilities unavailable rather than pretending they work.
 
 ## Check
 
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+The [MCP setup guide](docs/MCP_SETUP.md) describes explicit stdio discovery and one mapped read-tool batch; live Outlook and HTTP/host-to-container wiring are still pending.
 
 The ordered [implementation queue](docs/IMPLEMENTATION_QUEUE.md) tracks the remaining features.
 

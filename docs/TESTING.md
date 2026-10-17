@@ -12,3 +12,5 @@ New behavior checks cover alert callbacks, fresh action tokens, network failures
 
 
 Owner authentication adds pure/unit checks in `tests/unit/` and SQLite/HTTP checks in `tests/integration/`. The gate discovers nested test folders and all application modules, including auth and owner management. Tests exercise real scrypt separately from fast mocked hashing in session-policy fixtures. Runtime tests provision a test owner; unauthenticated route tests build a bare HTTP handler fixture only, while authenticated HTTP tests attach the same access gate used by production startup. A normal app startup never provides an authentication bypass.
+
+MCP configuration/protocol/mapping unit checks are in tests/unit/test_mcp_*.py; real subprocess, CLI and SQLite sync tests are in tests/integration/test_mcp_*.py. The local test server is deterministic and performs no network calls. Legacy ingestion tests from PR #18 remain separate. Unsupported live transports/services are not described as verified.
