@@ -40,7 +40,7 @@ After building the image, copy both files from `deploy/` into `~/.config/contain
 
 ## Not implemented yet
 
-OS notifications, automatic reminder scheduling, editing/snoozing existing tasks, model inference, MCP synchronization, reply detection, meeting recording/transcription, speech output, wake-word detection, theme switching, bundled fonts, exports and backups. No microphone is opened; no AI provider or work-service integration is connected. Settings label these capabilities unavailable rather than pretending they work.
+Native Action Center notifications, task editing, model inference, MCP synchronization, reply detection, meeting recording/transcription, speech output, wake-word detection, theme switching, bundled fonts, exports and backups. Overdue scheduling, persistent snooze/dismissal, and the Windows companion are implemented; see docs/WINDOWS_ALERTS.md. No microphone is opened; no AI provider or work-service integration is connected. Settings label these capabilities unavailable rather than pretending they work.
 
 ## Check
 
@@ -49,3 +49,7 @@ python -m unittest discover -s tests -v
 ```
 
 The project intentionally uses no frontend JavaScript and no external Python packages for its core. Voice will need separate recognition models and a Python desktop companion. Do not enable background audio or transmit enterprise content while those components are unconfigured.
+
+## GitHub version control and CI
+
+`.github/workflows/ci.yml` runs Python tests on pushes and pull requests and builds/tests the Podman image. It does not deploy the app or upload task databases. CI runs on GitHub; inspect the current commit checks before release. Continuous deployment to your PC will need a target OS and a locally configured runner; no hosted deployment is configured.
