@@ -1,0 +1,5 @@
+# Combine with compose.yaml. Run an HTTPS proxy on the host against loopback.
+services:
+  assistant:
+    environment:
+      ASSISTANT_PUBLIC_ORIGIN: "${ATHENA_PUBLIC_ORIGIN:?Set ATHENA_PUBLIC_ORIGIN to the HTTPS origin of your host}"

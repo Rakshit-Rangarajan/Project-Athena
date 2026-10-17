@@ -6,3 +6,7 @@ data/
 *.sqlite3*
 coverage-report/
 
+
+
+*.token
+.env

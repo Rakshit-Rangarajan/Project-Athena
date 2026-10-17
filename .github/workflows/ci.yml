@@ -32,7 +32,7 @@ jobs:
 
   branch-document-policy:
     runs-on: ubuntu-latest
-    if: github.ref_name == 'stage' || github.ref_name == 'master' || github.base_ref == 'stage' || github.base_ref == 'master'
+    if: github.ref_name == 'main' || github.ref_name == 'stage' || github.ref_name == 'master' || github.base_ref == 'main' || github.base_ref == 'stage' || github.base_ref == 'master'
     steps:
       - uses: actions/checkout@v4
       - name: Exclude feature-only documentation from integration
@@ -41,4 +41,5 @@ jobs:
             echo "Remove feature-only documentation before integration."
             exit 1
           fi
+
 

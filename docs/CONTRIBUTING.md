@@ -25,3 +25,8 @@ Before merging, save the document's exact content, remove it in a feature-branch
 ## Required feature tests
 
 Every new feature implementation must include relevant unit tests in the same pull request. Keep isolated unit tests distinguishable from database, HTTP and other integration tests. Assert expected behavior, edge cases and failure paths; do not add tests solely to inflate coverage. Add regression tests for bug fixes. Required CI and the current 100% source-line coverage gate for app/main.py and companion/windows_alerts.py must pass before merging. Extend the coverage gate to newly introduced application modules as part of the feature. Line coverage is not branch coverage or a substitute for behavior assertions.
+
+
+## Current naming and incremental development
+
+New branches use `feature/<name>` per the user’s updated naming preference. Legacy `Feature/` branches are retained. The requested release-branch name is `main`; the repository still reports `master` until the GitHub rename is performed. Do not silently promote or rename it. While release promotion is pending, update a feature branch with the validated stage prerequisite so its PR compares against the actual integration baseline and does not replace already integrated code. Keep the change in a reviewable draft; ask before merging a previously conflicting draft.
