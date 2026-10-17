@@ -30,6 +30,38 @@ jobs:
       - name: Run tests inside image
         run: podman run --rm -v "$PWD/tests:/opt/assistant/tests:ro" -v "$PWD/companion:/opt/assistant/companion:ro" -v "$PWD/tools:/opt/assistant/tools:ro" localhost/personal-assistant:ci python tools/test_coverage.py --output /tmp/coverage-report
 
+      - name: Verify guided setup, host upload, snapshot upgrade and restart with real Podman
+        run: |
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          import tempfile
+          from unittest.mock import patch
+          from app import setup, host
+
+          setup.run(['tag','localhost/personal-assistant:ci','localhost/athena:local'])
+          setup.run(['volume','create','athena-data'])
+          setup.run(['run','--rm','-v','athena-data:/data','localhost/athena:local','python','-c',
+                     'from app.manage_owner import provision; provision("ci-owner","CI-only test passphrase","CI-only test passphrase")'])
+          with tempfile.TemporaryDirectory() as temporary:
+              directory=Path(temporary)/'Athena'
+              settings={'url':'http://127.0.0.1:49173','token_file':str(directory/'host.token'),'ai':'off'}
+              setup.private_file(directory/'host.json',json.dumps(settings))
+              try:
+                  with patch.object(setup.webbrowser,'open'):
+                      setup.install(directory)
+                      assert host.import_text(settings,'CI setup evidence')['added']==1
+                      setup.install(directory,upgrade=True)
+                      assert host.import_text(settings,'CI setup evidence')['added']==0
+                  setup.run(['stop','athena'])
+                  setup.run(['start','athena'])
+                  setup.wait_ready()
+                  assert host.import_text(settings,'CI setup evidence')['added']==0
+                  print('Real Podman setup, token pairing, upload, snapshot/upgrade and restart persistence passed.')
+              finally:
+                  setup.run(['stop','athena'])
+          PYCODE
+
   branch-document-policy:
     runs-on: ubuntu-latest
     if: github.ref_name == 'main' || github.ref_name == 'stage' || github.ref_name == 'master' || github.base_ref == 'main' || github.base_ref == 'stage' || github.base_ref == 'master'
