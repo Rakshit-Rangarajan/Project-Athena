@@ -1,0 +1,12 @@
+[Unit]
+Description=Personal commitment assistant
+[Container]
+Image=localhost/personal-assistant:latest
+ContainerName=personal-assistant
+PublishPort=127.0.0.1:49173:49173
+Volume=personal-assistant-data.volume:/data
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+[Install]
+WantedBy=default.target

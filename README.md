@@ -1,51 +1,11 @@
-# Personal commitment assistant — first working build
+# Project Athena — native host connector candidate
 
-The display name comes from `assistant_identity.json`. No code or data migrations are needed to rename it.
+This second stack component adds the native host-to-Podman connector, explicit Vertex/Claude Code and loopback Ollama interpretation, approved MCP sync, foreground local microphone transcription, bounded wake-keyword filtering and local speech output. It builds on the integrated workspace component. The guided Setup.cmd wizard follows in the next component.
 
-## Run locally
+Provision the local owner and start the backend using [SELF_HOSTING.md](docs/SELF_HOSTING.md). Pair a separate host bearer with `python -m app.manage_owner --pair-host` inside the backend environment; copy that token securely to the native user. Do not pass it on a command line or share the companion token. Configure host.json privately using [HOST_CONNECTOR.md](docs/HOST_CONNECTOR.md), and use Host.cmd with an explicit --config path if it is outside the default per-user Athena folder.
 
-Python 3.11+ with timezone data (tzdata on systems without an OS timezone database):
+Run `Host.cmd sync --profile PATH` for one reviewed MCP read batch, `Host.cmd reason --file PATH` for explicit interpretation, and `Host.cmd import --file PATH` for a local text import. Review incoming evidence before creating tasks. The connector never sends business messages or infers completion. Core code uses Python's standard library; local audio dependencies are optional in requirements-voice.txt. No model or audio package is downloaded automatically.
 
-```sh
-python app/main.py
-```
+Claude Code/Google ADC and MCP service authentication remain host-side and separate. Model and MCP access, actual Windows Podman and audio devices are pilot requirements; tests use no live accounts. Full owner database snapshots are available through app.manage_owner --snapshot NAME.sqlite3 as a prerequisite for the upcoming setup wizard.
 
-Open http://127.0.0.1:49173. Stop with Ctrl+C. Data lives in `data/tracker.sqlite3`. Set `ASSISTANT_PORT` to change the port. If occupied, startup fails clearly without stopping another application.
-
-## Run in Podman
-
-```sh
-podman build -t localhost/personal-assistant:latest -f Containerfile .
-podman volume create personal-assistant-data
-podman run -d --name personal-assistant -p 127.0.0.1:49173:49173 -v personal-assistant-data:/data localhost/personal-assistant:latest
-podman stop personal-assistant
-podman start personal-assistant
-```
-
-These commands have been prepared, not executed in this environment. No restart policy is enabled for manual runs. Windows/macOS require a running Podman machine first. Do not expose the host port to a network: this first build has no multi-user authentication.
-
-## Optional Linux session startup
-
-After building the image, copy both files from `deploy/` into `~/.config/containers/systemd/`, run `systemctl --user daemon-reload`, then `systemctl --user start personal-assistant.service`. Quadlet generates startup units from the included Install section. Manual stop: `systemctl --user stop personal-assistant.service`; it stays stopped until explicit start or the next session. Removing the Quadlet container file and reloading disables session startup. This is a Linux template, pending target-machine verification; Windows/macOS startup needs an OS-specific launcher.
-
-## Working now
-
-- Create local commitments in three categories; store owner, due date, status and notes.
-- Today (due today and overdue), All commitments, and Waiting for views.
-- Explicit status updates, including completion; persistent SQLite storage and audit events.
-- Phrase commands for today/waiting/all; add or replace aliases in Settings.
-- Preferred form of address and configurable timezone.
-- Centralized assistant name and responsive dashboard with text-labeled status colors.
-- Local binding, request size limits, escaped content, form tokens and restrictive response headers.
-
-## Not implemented yet
-
-OS notifications, automatic reminder scheduling, editing/snoozing existing tasks, model inference, MCP synchronization, reply detection, meeting recording/transcription, speech output, wake-word detection, theme switching, bundled fonts, exports and backups. No microphone is opened; no AI provider or work-service integration is connected. Settings label these capabilities unavailable rather than pretending they work.
-
-## Check
-
-```sh
-python -m unittest discover -s tests -v
-```
-
-The project intentionally uses no frontend JavaScript and no external Python packages for its core. Voice will need separate recognition models and a Python desktop companion. Do not enable background audio or transmit enterprise content while those components are unconfigured.
+Run `python tools/test_coverage.py` for the complete 100% app/companion line-coverage gate. Unit, HTTP/SQLite and subprocess integration tests are included. Feature branches and old drafts remain unmerged; no release/PC deployment is implied.

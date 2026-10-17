@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+data/
+.env
+.venv/
+*.sqlite3*
+coverage-report/
+
+
+
+*.token
+.env
