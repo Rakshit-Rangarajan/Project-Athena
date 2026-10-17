@@ -1,0 +1,23 @@
+services:
+  assistant:
+    build:
+      context: ..
+      dockerfile: Containerfile
+    image: localhost/personal-assistant:latest
+    ports:
+      - "127.0.0.1:${ATHENA_HOST_PORT:-49173}:49173"
+    environment:
+      ASSISTANT_PUBLIC_ORIGIN: "${ATHENA_PUBLIC_ORIGIN:-http://127.0.0.1:49173}"
+    volumes:
+      - assistant-data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+volumes:
+  assistant-data:
+    name: personal-assistant-data

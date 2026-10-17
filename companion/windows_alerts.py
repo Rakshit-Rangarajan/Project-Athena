@@ -1,6 +1,8 @@
 """Windows session companion. Run outside Podman with Python including tkinter."""
 import argparse
 import json
+import os
+from pathlib import Path
 import sys
 import time
 import tkinter as tk
@@ -11,6 +13,8 @@ class Companion:
     def __init__(self, root, port):
         self.root, self.base = root, f'http://127.0.0.1:{port}'
         self.http = build_opener(ProxyHandler({}))
+        token_path=os.environ.get('ASSISTANT_COMPANION_TOKEN_FILE')
+        self.token=Path(token_path).read_text().strip() if token_path else ''
         self.windows, self.last_sound = {}, {}
         self.status = tk.StringVar(value='Connecting to Athena…')
         tk.Label(root, textvariable=self.status).pack(padx=20,pady=20)
@@ -19,7 +23,8 @@ class Companion:
 
     def request(self, path, fields=None):
         data = urlencode(fields).encode() if fields is not None else None
-        with self.http.open(Request(self.base+path,data=data),timeout=3) as response:
+        headers={'Authorization':'Bearer '+self.token} if self.token else {}
+        with self.http.open(Request(self.base+path,data=data,headers=headers),timeout=3) as response:
             body = response.read(200000)
         return json.loads(body) if fields is None else None
 
@@ -68,3 +73,4 @@ if __name__=='__main__':
     args=parser.parse_args()
     if not 1<=args.port<=65535:parser.error('Invalid port')
     root=tk.Tk();Companion(root,args.port);root.mainloop()
+

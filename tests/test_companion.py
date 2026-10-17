@@ -97,6 +97,7 @@ class CompanionTest(unittest.TestCase):
     def test_request_transport(self):
         transport=c.Companion.__new__(c.Companion)
         transport.base=self.client.base
+        transport.token=""
         transport.http=MagicMock()
         response=transport.http.open.return_value.__enter__.return_value
         response.read.return_value=b'{"alerts": []}'
@@ -107,8 +108,10 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual(transport.http.open.call_args.kwargs['timeout'],3)
         response.read.assert_called_with(200000)
         response.read.return_value=b''
+        transport.token='scoped-test-token'
         self.assertIsNone(transport.request('/alert-action',{'action':'dismiss'}))
         self.assertEqual(transport.http.open.call_args.args[0].data,b'action=dismiss')
+        self.assertEqual(transport.http.open.call_args.args[0].get_header('Authorization'),'Bearer scoped-test-token')
 
     def test_initialization_uses_loopback_without_proxies(self):
         with patch.object(c,'build_opener') as opener,patch.object(c,'ProxyHandler') as proxy,patch.object(c.Companion,'poll') as poll:
@@ -117,3 +120,11 @@ class CompanionTest(unittest.TestCase):
             proxy.assert_called_once_with({})
             opener.assert_called_once_with(proxy.return_value)
             poll.assert_called_once_with()
+
+
+    def test_pairing_token_is_loaded_from_host_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'token';path.write_text('scoped-test-token')
+            with patch.dict(c.os.environ,{'ASSISTANT_COMPANION_TOKEN_FILE':str(path)}),patch.object(c,'build_opener'),patch.object(c.Companion,'poll'):
+                self.assertEqual(c.Companion(self.root,49173).token,'scoped-test-token')

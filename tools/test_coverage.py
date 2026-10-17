@@ -7,6 +7,7 @@ import trace
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/'tests'))
 parser=argparse.ArgumentParser()
 parser.add_argument('--baseline',action='store_true',help='Exclude the new companion and worker tests.')
@@ -15,10 +16,10 @@ parser.add_argument('--fail-under',type=float,default=100.0)
 
 def run(args):
     suite=unittest.TestSuite()
-    for path in sorted((ROOT/'tests').glob('test_*.py')):
+    for path in sorted((ROOT/'tests').rglob('test_*.py')):
         if args.baseline and path.name in ('test_companion.py','test_scheduler_worker.py','test_runtime.py','test_coverage_tool.py'):
             continue
-        suite.addTests(unittest.defaultTestLoader.loadTestsFromName(path.stem))
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromName('.'.join(path.relative_to(ROOT/'tests').with_suffix('').parts)))
     return unittest.TextTestRunner(verbosity=1).run(suite)
 
 def executable_lines(path):
@@ -34,7 +35,7 @@ def main():
     finally:
         threading.settrace(previous_thread_trace)
     counts=tracer.results().counts
-    targets={str(ROOT/'app/main.py'),str(ROOT/'companion/windows_alerts.py')}
+    targets={str(path) for folder in ('app','companion') for path in (ROOT/folder).rglob('*.py')}
     filtered={key:value for key,value in counts.items() if key[0] in targets}
     trace.CoverageResults(counts=filtered).write_results(show_missing=True,summary=True,coverdir=args.output)
     coverage_passed=True
@@ -51,3 +52,4 @@ def main():
 
 if __name__=='__main__':
     raise SystemExit(main())
+
