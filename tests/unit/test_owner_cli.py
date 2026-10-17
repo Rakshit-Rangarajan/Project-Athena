@@ -39,3 +39,19 @@ class OwnerCLITest(unittest.TestCase):
     def test_entry_point_runs_without_password_arguments(self):
         with patch.object(sys,'argv',['manage_owner','--pair-companion']),contextlib.redirect_stdout(io.StringIO()):
             runpy.run_path(str(Path(manage_owner.__file__)),run_name='__main__')
+
+    def test_host_pairing_status_and_consistent_full_snapshot(self):
+        import json
+        import sqlite3
+        self.assertFalse(json.loads(self.invoke(['--status']))['configured'])
+        self.invoke(['--username','owner'],['A long test passphrase']*2)
+        self.assertTrue(json.loads(self.invoke(['--status']))['configured'])
+        output=self.invoke(['--pair-host']);self.assertIn('Host token written',output)
+        self.assertNotIn((Path(self.temp.name)/'host.token').read_text(),output)
+        manage_owner.tracker.add_task({'title':'Preserved in full backup'})
+        self.assertIn('Consistent snapshot',self.invoke(['--snapshot','copy.sqlite3']))
+        with sqlite3.connect(Path(self.temp.name)/'copy.sqlite3') as db:
+            self.assertEqual(db.execute('SELECT title FROM tasks').fetchone()[0],'Preserved in full backup')
+            self.assertEqual(db.execute('SELECT username FROM owner_account').fetchone()[0],'owner')
+        for bad in ('copy.sqlite3','../escape.sqlite3','bad.txt'):
+            with self.assertRaises(SystemExit):self.invoke(['--snapshot',bad])
