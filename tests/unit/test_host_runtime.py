@@ -214,14 +214,14 @@ class HostRuntimeTest(unittest.TestCase):
 
     def test_claude_process_timeout_cleanup_on_both_platforms(self):
         process=Mock(pid=1234,returncode=0);process.communicate.return_value=('answer',None)
-        with patch.object(cb.subprocess,'Popen',return_value=process),patch.object(cb.platform,'system',return_value='Linux'):
+        with patch.object(cb.subprocess,'Popen',return_value=process),patch.object(cb.platform,'system',return_value='Linux'),patch.object(cb.signal,'SIGKILL',9,create=True):
             self.assertEqual(cb.execute(['claude'],'prompt',self.root,{}),'answer');process.stdout.close.assert_called_once()
             process.returncode=1
-            with patch.object(cb.os,'killpg') as kill:
+            with patch.object(cb.os,'killpg',create=True) as kill:
                 with self.assertRaises(subprocess.CalledProcessError):cb.execute(['claude'],'prompt',self.root,{})
                 kill.assert_called_once()
             process.returncode=0;process.communicate.side_effect=[subprocess.TimeoutExpired('claude',120),('',None)]
-            with patch.object(cb.os,'killpg',side_effect=ProcessLookupError()):
+            with patch.object(cb.os,'killpg',side_effect=ProcessLookupError(),create=True):
                 with self.assertRaises(subprocess.TimeoutExpired):cb.execute(['claude'],'prompt',self.root,{})
         for failure in (False,True):
             process.communicate.side_effect=[subprocess.TimeoutExpired('claude',120),subprocess.TimeoutExpired('claude',5)]
