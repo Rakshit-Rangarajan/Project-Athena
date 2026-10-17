@@ -16,6 +16,8 @@ class RuntimeTest(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         m.DATA=Path(self.temp.name);m.initialize()
+        with patch.object(m.auth,'password_hash',return_value='test-hash'):
+            m.auth.AuthStore(m.connect).set_owner('testowner','A long test passphrase')
 
     def test_invalid_actions_preserve_records(self):
         task=m.add_task({'title':'Original'})
@@ -86,3 +88,4 @@ class CompanionEntryTest(unittest.TestCase):
         self.assertEqual(opener.open.call_args.args[0].full_url,'http://127.0.0.1:49174/alerts')
         fake.Tk.return_value.mainloop.assert_called_once()
         fake.Tk.return_value.after.assert_called_once()
+

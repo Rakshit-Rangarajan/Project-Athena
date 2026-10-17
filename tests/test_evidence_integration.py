@@ -49,3 +49,4 @@ class EvidenceIntegrationTest(unittest.TestCase):
         self.assertEqual(e.records(m.connect,'Outlook')[0]['text'],record()['text'])
         self.assertEqual(len(e.records(m.connect,'Outlook')),1)
         with m.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM evidence_sync_log').fetchone()[0],1)
+

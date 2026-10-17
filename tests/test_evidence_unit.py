@@ -35,3 +35,4 @@ class EvidenceUnitTest(unittest.TestCase):
         for field,limit in (('external_id',240),('text',100000),('occurred_at',100),('source_ref',2000)):
             for value in (None,'','x'*(limit+1)):
                 with self.assertRaises(ValueError):e.normalize_record(record(**{field:value}))
+

@@ -19,3 +19,6 @@ Every implementation includes relevant unit tests, explicitly separated from int
 `app/evidence.py` stores normalized records with source references, namespaces identities per provider, updates changed records, deduplicates repeated imports and commits evidence, checkpoint and sync audit counts atomically. Source timestamps require offsets and normalize to UTC. Invalid batches and storage failures preserve prior records/checkpoints. No model calls, network access, credentials or automatic task creation are included.
 
 This is the first building block of MCP evidence sync, not a working live connector. The first service and MCP configuration still need confirmation. No existing user task database was modified by development tests.
+
+For the updated sequence including owner login/self-hosting, use IMPLEMENTATION_QUEUE.md. This document preserves the original-plan prioritization history.
+

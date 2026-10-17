@@ -7,6 +7,7 @@ import trace
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/'tests'))
 parser=argparse.ArgumentParser()
 parser.add_argument('--baseline',action='store_true',help='Exclude the new companion and worker tests.')
@@ -15,10 +16,10 @@ parser.add_argument('--fail-under',type=float,default=100.0)
 
 def run(args):
     suite=unittest.TestSuite()
-    for path in sorted((ROOT/'tests').glob('test_*.py')):
-        if args.baseline and path.name not in ('test_tracker.py','test_editing.py','test_reminders.py','test_scheduler.py','test_http.py'):
+    for path in sorted((ROOT/'tests').rglob('test_*.py')):
+        if args.baseline and path.name in ('test_companion.py','test_scheduler_worker.py','test_runtime.py','test_coverage_tool.py'):
             continue
-        suite.addTests(unittest.defaultTestLoader.loadTestsFromName(path.stem))
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromName('.'.join(path.relative_to(ROOT/'tests').with_suffix('').parts)))
     return unittest.TextTestRunner(verbosity=1).run(suite)
 
 def executable_lines(path):
@@ -51,3 +52,4 @@ def main():
 
 if __name__=='__main__':
     raise SystemExit(main())
+

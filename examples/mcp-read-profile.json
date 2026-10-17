@@ -1,0 +1,15 @@
+{
+  "provider": "outlook-mail",
+  "tool": "REPLACE_WITH_REVIEWED_READ_TOOL",
+  "approved_read_tools": ["REPLACE_WITH_REVIEWED_READ_TOOL"],
+  "arguments": {},
+  "records_path": ["items"],
+  "field_paths": {
+    "external_id": ["id"],
+    "text": ["body"],
+    "occurred_at": ["at"],
+    "source_ref": ["url"]
+  },
+  "cursor_argument": "cursor",
+  "next_cursor_path": ["next"]
+}

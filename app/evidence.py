@@ -77,3 +77,4 @@ def records(connect, provider):
     with connect() as db:
         rows=db.execute('SELECT external_id,text,occurred_at,source_ref FROM evidence_records WHERE provider=? ORDER BY external_id',(provider,)).fetchall()
     return [dict(zip(('external_id','text','occurred_at','source_ref'),row)) for row in rows]
+

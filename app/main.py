@@ -1,5 +1,7 @@
 """Local commitment tracker. Python standard library; no external services enabled."""
 from contextlib import contextmanager
+from contextvars import ContextVar
+from app import auth
 import datetime as dt
 import html
 import json
@@ -18,6 +20,7 @@ STATUSES = ('open', 'in progress', 'waiting', 'blocked', 'completed')
 KINDS = ('my promise', 'promise to me', 'request')
 INTENTS = ('today', 'waiting', 'all')
 TOKEN = secrets.token_urlsafe(32)
+REQUEST_CSRF = ContextVar("request_csrf", default=TOKEN)
 
 def identity():
     return json.loads((ROOT / 'assistant_identity.json').read_text())
@@ -290,7 +293,7 @@ def options(values,selected=''):
     return ''.join(f'<option {"selected" if v==selected else ""}>{esc(v)}</option>' for v in values)
 
 def form(action,body):
-    return f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{TOKEN}">{body}</form>'
+    return f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{REQUEST_CSRF.get()}">{body}</form>'
 
 def render(view='today',notice='',command_rows=None,task_id=None):
     prefs=preferences(); name=identity()['agent_name']
@@ -316,7 +319,7 @@ def render(view='today',notice='',command_rows=None,task_id=None):
     return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Project {esc(name)}</title>
     <style>
     :root{{color-scheme:light;--ink:#20343e;--muted:#526671;--accent:#166459;--line:#d8e0de}}*{{box-sizing:border-box}}body{{margin:0;background:#f4f5ef;color:var(--ink);font:16px 'Aptos','Noto Sans',sans-serif}}header{{padding:24px 5%;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}}.brand{{font:700 26px 'Palatino Linotype',serif;letter-spacing:-.6px}}.mode{{font-size:13px;color:var(--accent)}}nav{{padding:20px 5%;display:flex;gap:12px;flex-wrap:wrap}}a{{color:var(--ink)}}nav a{{text-decoration:none;padding:10px 18px;border-radius:6px}}nav a.active{{background:var(--ink);color:white}}main{{max-width:1400px;margin:auto;padding:20px 5% 60px}}.eyebrow{{text-transform:uppercase;letter-spacing:2px;color:var(--accent);font-size:12px}}h1{{font:500 46px 'Palatino Linotype',serif;margin:12px 0}}h2{{font-size:21px}}h3{{margin:8px 0;font-size:19px}}p{{color:var(--muted);line-height:1.6;overflow-wrap:anywhere}}.layout{{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:28px}}.panel{{background:white;border:1px solid var(--line);border-radius:10px;padding:24px}}article{{display:flex;justify-content:space-between;gap:20px;padding:24px 0;border-bottom:1px solid var(--line)}}article p{{white-space:pre-wrap}}.category,.due{{font-size:13px;color:var(--muted)}}.task-action{{min-width:145px}}.status{{display:inline-block;border-radius:4px;background:#edf1ee;padding:6px 10px;font-size:12px}}.waiting{{background:#fff0ca;color:#725112}}.blocked{{background:#fae0dc;color:#8c3323}}.completed{{background:#dceee0;color:#205e34}}.in-progress{{background:#dceaf6;color:#285375}}label{{display:block;margin:16px 0 6px;font-size:13px}}input,select,textarea{{width:100%;margin-top:7px;border:1px solid #b4c4c1;border-radius:5px;padding:11px;font:inherit;background:white;color:var(--ink)}}button{{background:var(--accent);border:0;border-radius:5px;color:white;padding:12px 18px;margin-top:14px;font:inherit;cursor:pointer}}.pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px}}.notice{{padding:14px;background:#e3ede6;margin-bottom:20px;border-radius:6px}}.empty{{padding:40px 0;color:var(--muted)}}:focus-visible{{outline:3px solid #b26328;outline-offset:3px}}footer{{padding-top:25px;font-size:12px;color:var(--muted)}}@media(max-width:850px){{.layout{{grid-template-columns:1fr}}h1{{font-size:36px}}article{{flex-direction:column}}header{{gap:15px}}}}
-    </style><header><div class="brand">{esc(name)}<span class="mode"> / personal workspace</span></div><div class="mode">Local tracker · voice off</div></header><nav>'''+''.join(f'<a class="{"active" if view==v else ""}" href="/?view={v}">{label}</a>' for v,label in titles.items())+f'''</nav><main><div class="eyebrow">Project {esc(name)} / first working build</div><h1>{esc(titles.get(view,'Commitments'))}</h1><p>{esc(('Hello, '+prefs['preferred_user_name']+'. ') if prefs['preferred_user_name'] else '')}Keep promises visible. Close them when delivery is confirmed.</p>{f'<div class="notice" role="status">{esc(notice)}</div>' if notice else ''}<div class="layout"><section class="panel">{task_detail(task_id) if task_id is not None else settings if view=='settings' else reminder_panel() if view=='reminders' else cards}</section><aside class="panel"><h2>Quick capture</h2>{add}<h2>Ask your tracker</h2>{command_form}<p>Today includes overdue tasks and tasks due today. Undated tasks remain in All commitments.</p></aside></div><footer>Persistent local storage · manual status changes · no automatic messages or recording. Typography uses installed fonts; bundled design fonts remain a release task.</footer></main></html>'''
+    </style><header><div class="brand">{esc(name)}<span class="mode"> / personal workspace</span></div><div class="mode">Local tracker · voice off</div></header><nav>'''+''.join(f'<a class="{"active" if view==v else ""}" href="/?view={v}">{label}</a>' for v,label in titles.items())+f'''</nav><main><div class="eyebrow">Project {esc(name)} / first working build</div><h1>{esc(titles.get(view,'Commitments'))}</h1><p>{esc(('Hello, '+prefs['preferred_user_name']+'. ') if prefs['preferred_user_name'] else '')}Keep promises visible. Close them when delivery is confirmed.</p>{f'<div class="notice" role="status">{esc(notice)}</div>' if notice else ''}<div class="layout"><section class="panel">{task_detail(task_id) if task_id is not None else settings if view=='settings' else reminder_panel() if view=='reminders' else cards}</section><aside class="panel"><h2>Quick capture</h2>{add}<h2>Ask your tracker</h2>{command_form}<p>Today includes overdue tasks and tasks due today. Undated tasks remain in All commitments.</p></aside></div><footer>{form("/logout","<button>Sign out</button>")}Persistent local storage · manual status changes · no automatic messages or recording. Typography uses installed fonts; bundled design fonts remain a release task.</footer></main></html>'''
 
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -326,18 +329,28 @@ class Handler(BaseHTTPRequestHandler):
     def safe_request(self):
         host=self.headers.get('Host','')
         allowed={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
-        return host in allowed
-    def send(self,status,content,kind='text/html; charset=utf-8'):
+        return host in getattr(self.server,'allowed_hosts',allowed)
+    def send(self,status,content,kind='text/html; charset=utf-8',headers=()):
         data=content.encode(); self.send_response(status)
         self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data)))
         self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
         self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Cache-Control','no-store')
+        for key,value in headers: self.send_header(key,value)
         self.end_headers(); self.wfile.write(data)
+    def authorize(self,method):
+        REQUEST_CSRF.set(TOKEN)
+        gate=getattr(self.server,'access',None)
+        try:
+            return gate is None or gate.authorize(self,method,TOKEN,REQUEST_CSRF)
+        except sqlite3.Error:
+            self.send(503,'Authentication storage is unavailable. Try again later.')
+            return False
     def do_GET(self):
         if not self.safe_request(): return self.send(403,'Invalid host')
+        if not self.authorize('GET'): return
         url=urlparse(self.path)
         if url.path=='/alerts': return self.send(200,json.dumps(alert_snapshot()),'application/json')
-        if url.path=='/companion-token': return self.send(200,json.dumps({'csrf':TOKEN}),'application/json')
+        if url.path=='/companion-token': return self.send(200,json.dumps({'csrf':REQUEST_CSRF.get()}),'application/json')
         if url.path=='/health': return self.send(200,'{"status":"ok"}','application/json')
         if url.path=='/task':
             try: return self.send(200,render('all',task_id=int(parse_qs(url.query).get('id',[''])[0])))
@@ -348,11 +361,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200,render(view))
     def do_POST(self):
         if not self.safe_request(): return self.send(403,'Invalid host')
+        if not self.authorize('POST'): return
         try:
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<20000: return self.send(413,'Request size rejected')
             fields={k:v[0] for k,v in parse_qs(self.rfile.read(size).decode(),keep_blank_values=True).items()}
-            if not secrets.compare_digest(fields.get('csrf','').encode(),TOKEN.encode()): return self.send(403,'Invalid form token')
+            if not secrets.compare_digest(fields.get('csrf','').encode(),REQUEST_CSRF.get().encode()): return self.send(403,'Invalid form token')
             if self.path=='/alert-action': alert_action(int(fields['id']),fields['deadline'],fields['action'])
             elif self.path=='/alert-settings':
                 values={key:int(fields[key]) for key in ('snooze_minutes','repeat_minutes')}
@@ -385,15 +399,29 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,KeyError,UnicodeError) as error: self.send(400,render('all',str(error)))
     def log_message(self,*args): pass
 
+def create_access(port):
+    store=auth.AuthStore(connect)
+    if not store.configured():
+        raise SystemExit('Create an owner first: python -m app.manage_owner --username YOUR_NAME')
+    origin=auth.public_origin(os.environ.get('ASSISTANT_PUBLIC_ORIGIN',f'http://127.0.0.1:{port}'))
+    path=DATA/'companion.token'
+    token=path.read_text().strip() if path.exists() else ''
+    if token and (len(token)<32 or not token.isascii() or any(c.isspace() for c in token)):
+        raise ValueError('Invalid companion token file. Re-pair the Windows companion.')
+    return auth.AccessGate(store,origin,token,identity()['agent_name'])
+
 def run():
     initialize()
     initialize_alerts()
     port=int(os.environ.get('ASSISTANT_PORT','49173'))
     if port in (3000,8000,5678,8765): raise SystemExit('Choose an uncommon port.')
+    gate=create_access(port)
     bind=os.environ.get('ASSISTANT_BIND','127.0.0.1')
     try: server=ThreadingHTTPServer((bind,port),Handler)
     except OSError as exc: raise SystemExit(f'Port {port} unavailable; set ASSISTANT_PORT to another free port. {exc}')
-    print(f'Project {identity()["agent_name"]}: http://127.0.0.1:{port}',flush=True)
+    server.access=gate
+    server.allowed_hosts={urlparse(gate.origin).netloc,f'127.0.0.1:{port}',f'localhost:{port}'}
+    print(f'Project {identity()["agent_name"]}: {gate.origin}',flush=True)
     stop=threading.Event()
     worker=threading.Thread(target=scheduler,args=(stop,),daemon=True)
     worker.start()
@@ -403,4 +431,5 @@ def run():
         stop.set(); worker.join(timeout=10); server.server_close()
 
 if __name__=='__main__': run()
+
 
