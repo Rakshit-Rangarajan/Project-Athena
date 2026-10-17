@@ -1,0 +1,5 @@
+# Optional host-only local audio. Install approved versions according to your policy.
+# Core backend/setup/MCP stdio code uses the Python standard library.
+sounddevice>=0.5,<0.6
+vosk>=0.3.45,<0.4
+pyttsx3>=2.98,<3
