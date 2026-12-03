@@ -40,7 +40,7 @@ MODIFIERS = {"ctrl": 2, "alt": 1, "shift": 4, "win": 8}
 VOICE_COMMANDS = {
     "plan my day": "/office", "show calendar": "/calendar", "show goals": "/goals",
     "show commitments": "/?view=today", "show reminders": "/?view=reminders",
-    "show activity": "/activity",
+    "show activity": "/activity", "show my brief": "/office#daily-brief",
 }
 
 
