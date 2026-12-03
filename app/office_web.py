@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import re
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -72,7 +73,7 @@ class OfficeView:
             return ""
         return '<section><h2>Waiting for follow-up</h2><ul>' + "".join(items) + '</ul></section>'
 
-    def body(self, *, minutes=None, answer="", followup="", token=""):
+    def body(self, *, minutes=None, answer="", followup="", token="", capture_drafts=""):
         day, prefs, rows = self.data()
         zone, events, active_goals = self.schedule(day)
         esc, form = self.esc, self.form
@@ -119,10 +120,14 @@ class OfficeView:
                     'priority feedback and pending questions.</p>' + form(
                         "/office/reset", "<button>Clear learning</button>") + "</details>"
         shortlist = "".join(self.priority(row, checked != "") for row in rows[:12])
+        capture = form('/office/capture', '<label>Paste an Outlook or Teams excerpt, or meeting notes'
+                       '<textarea name="source" required maxlength="4000" rows="4"></textarea></label>'
+                       '<button>Find action items</button>')
         content = (
             f'<section><h2>Plan my day</h2>{plan_form}<div id="live-focus-plan">{plan}</div></section>'
             '<script src="/assets/focus-plan.js" defer></script>'
             f'<section><h2>Ask Athena</h2>{answer_block}</section>'
+            f'<section><h2>Capture action items</h2>{capture}{capture_drafts}</section>'
             f'<section><h2>Open priorities</h2>{shortlist or "<p>No open commitments.</p>"}</section>'
             f'<section><h2>Planning preferences</h2>{settings}</section>'
         )
@@ -262,9 +267,28 @@ class OfficeView:
                 office.save_dialogue(db, token, version, [], now)
         return self.body(answer=output)
 
+    def capture(self, source):
+        source = source.strip()
+        if not source or len(source) > 4000:
+            raise ValueError("Paste up to 4,000 characters of notes or message text.")
+        lines = re.findall(r"^\s*(?:[-*]\s*)?(?:action(?: item)?\s*:|todo\s*:|\[ \])\s*(\S[^\r\n]*)",
+                           source, flags=re.IGNORECASE | re.MULTILINE)
+        drafts = []
+        for title in dict.fromkeys(line.strip()[:240] for line in lines[:10]):
+            drafts.append(self.form("/tasks",
+                f'<label>Commitment<input name="title" value="{self.esc(title)}" required maxlength="240"></label>'
+                '<label>Owner<input name="owner" maxlength="200"></label>'
+                '<label>Due date<input name="due" type="date"></label>'
+                f'<label>Source excerpt<textarea name="notes" rows="2">{self.esc(source)}</textarea></label>'
+                '<button>Save commitment</button>'))
+        result = "".join(drafts) or '<p>No marked action items found. Start each action with “Action:” or “TODO:”.</p>'
+        return self.body(capture_drafts=result)
+
     def action(self, name, fields):
         if name == "ask":
             return self.ask(fields)
+        if name == "capture":
+            return self.capture(fields.get("source", ""))
         plan_day = self.tracker.today() if name == "plan" else None
         with self.tracker.connect() as db:
             if name == "plan":
