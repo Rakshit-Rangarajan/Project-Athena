@@ -154,10 +154,37 @@ class MicrosoftCalendar:
         return PublicClientApplication(self.client_id, authority=f"https://login.microsoftonline.com/{self.tenant}",
                                        token_cache=cache, timeout=10)
 
+    @property
+    def presence_enabled(self):
+        return os.environ.get("ATHENA_TEAMS_PRESENCE") == "1"
+
+    def scopes(self):
+        return [*SCOPES, "Presence.Read"] if self.presence_enabled else SCOPES
+
+    def presence(self):
+        import requests
+
+        with self.lock:
+            if not self.connected or not self.presence_enabled:
+                return None
+            app = self.application()
+            accounts = app.get_accounts()
+            token = app.acquire_token_silent(["Presence.Read"], account=accounts[0]) if accounts else None
+            if not token or "access_token" not in token:
+                raise ValueError("Reconnect Microsoft 365 to grant Teams presence access.")
+            response = requests.get(
+                "https://graph.microsoft.com/v1.0/me/presence",
+                headers={"Authorization": "Bearer " + token["access_token"]},
+                timeout=10, allow_redirects=False,
+            )
+            if response.status_code != 200:
+                raise ValueError(f"Microsoft presence sync failed (HTTP {response.status_code}).")
+            return response.json().get("activity")
+
     def connect(self):
         with self.lock:
             flow = self.application().initiate_auth_code_flow(
-                SCOPES, redirect_uri=f"http://127.0.0.1:{self.port}/calendar/callback",
+                self.scopes(), redirect_uri=f"http://127.0.0.1:{self.port}/calendar/callback",
                 prompt="select_account")
             self.pending = {flow["state"]: (datetime.now(UTC) + timedelta(minutes=10), flow)}
             return flow["auth_uri"]
