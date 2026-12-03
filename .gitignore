@@ -5,4 +5,6 @@ data/
 .venv/
 *.sqlite3*
 coverage-report/
+dist/
+models/
 

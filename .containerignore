@@ -1,0 +1,8 @@
+.git
+.venv
+data
+dist
+models
+coverage-report
+.env
+**/__pycache__

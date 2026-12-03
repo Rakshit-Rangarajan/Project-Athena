@@ -53,7 +53,7 @@ class Companion:
                 now=time.monotonic()
                 if now-self.last_sound.get(key,float('-inf'))>=snapshot['repeat_minutes']*60:
                     self.last_sound[key]=now; sound=True
-            if sound:
+            if sound and not snapshot.get('quiet'):
                 import winsound
                 winsound.PlaySound('SystemExclamation',winsound.SND_ALIAS|winsound.SND_ASYNC)
             self.status.set(f'Connected — {len(live)} active overdue alerts')
