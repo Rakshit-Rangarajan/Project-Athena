@@ -6,6 +6,8 @@ Athena is a local Windows office workspace for commitments, goals, calendar, and
 
 The [Windows x64 installer build from December 3, 2026](https://github.com/Rakshit-Rangarajan/Project-Athena/actions/runs/47033870314/artifacts/15686325362) was built from `master` at `2696249`. Sign in to GitHub with repository access, download the 2.55 GB archive, and extract it before running Setup. The Actions artifact expires March 3, 2027. The build and upload succeeded. Windows installation and feature testing are pending.
 
+For newer builds, open the latest successful `master` run on the [Windows installer workflow](https://github.com/Rakshit-Rangarajan/Project-Athena/actions/workflows/windows-installer.yml) and download the Windows x64 artifact.
+
 For the simplest install, double-click `Athena-Office-Setup-Windows-x64.exe` and follow the setup wizard. It installs everything offline for your Windows account and creates Start menu entries for Athena and its desktop companion.
 
 For the portable ZIP or the source checkout, extract the ZIP if applicable, then run these commands in PowerShell from that folder.
