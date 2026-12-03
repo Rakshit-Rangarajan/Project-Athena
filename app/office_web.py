@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from app import activity, goals, local_model, office, office_calendar
@@ -104,7 +105,7 @@ class OfficeView:
             f'value="{esc(minutes if minutes is not None else focus)}" required></label>'
             '<label class="check"><input type="checkbox" name="remember" value="1"> Remember as my default</label>'
             '<button>Build plan</button>')
-        plan = self.plan(day, rows, minutes, zone, [event for event in events if event["busy"]]) if minutes is not None else ""
+        _, plan = self.live_plan(day, minutes, zone, rows, events)
         settings = form("/office/preferences",
             f'<label>Planning preferences<textarea name="context" rows="3" maxlength="600" '
             f'placeholder="Examples: protect mornings for review work, keep check-ins brief">{context}</textarea></label>'
@@ -119,7 +120,8 @@ class OfficeView:
                         "/office/reset", "<button>Clear learning</button>") + "</details>"
         shortlist = "".join(self.priority(row, checked != "") for row in rows[:12])
         content = (
-            f'<section><h2>Plan my day</h2>{plan_form}{plan}</section>'
+            f'<section><h2>Plan my day</h2>{plan_form}<div id="live-focus-plan">{plan}</div></section>'
+            '<script src="/assets/focus-plan.js" defer></script>'
             f'<section><h2>Ask Athena</h2>{answer_block}</section>'
             f'<section><h2>Open priorities</h2>{shortlist or "<p>No open commitments.</p>"}</section>'
             f'<section><h2>Planning preferences</h2>{settings}</section>'
@@ -139,6 +141,15 @@ class OfficeView:
         due = row["due"] or "No deadline"
         return (f'<article><div><h3><a href="/task?id={task_id}">{esc(row["title"])}</a></h3>'
                 f'<p>{esc(due)} · {esc(row["kind"])} · {esc(row["status"])}</p>{vote}</div>{estimate}</article>')
+
+    def live_plan(self, day, minutes, zone, rows, events, revision=""):
+        busy = [event for event in events if event["busy"]]
+        key = sha256(json.dumps([day, minutes, str(zone), rows, busy], default=str,
+                                sort_keys=True).encode()).hexdigest()
+        if key == revision:
+            return key, None
+        plan = self.plan(day, rows, minutes, zone, busy) if minutes is not None else ""
+        return key, f'<div data-plan-revision="{key}">{plan}</div>'
 
     def plan(self, day, rows, minutes, zone, busy):
         now = self.tracker.utc_now()
