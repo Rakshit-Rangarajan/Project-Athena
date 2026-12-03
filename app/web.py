@@ -19,7 +19,7 @@ import sqlite3
 import subprocess
 import uvicorn
 
-from app import activity, goals, local_model, main as tracker, notifications, office, office_calendar
+from app import activity, call_presence, goals, local_model, main as tracker, notifications, office, office_calendar
 from app.office_views import Pages, local_time
 from app.office_web import OfficeView
 
@@ -37,7 +37,7 @@ def initialize():
     tracker.initialize_alerts()
     with tracker.connect() as db:
         db.execute("PRAGMA journal_mode=WAL")
-        for module in (office_calendar, goals, activity, notifications):
+        for module in (office_calendar, goals, activity, notifications, call_presence):
             module.initialize(db)
 
 
@@ -133,6 +133,7 @@ def create_app(port=49173):
         workers = [
             threading.Thread(target=tracker.scheduler, args=(stop,), daemon=True),
             threading.Thread(target=activity.monitor, args=(tracker, stop), daemon=True),
+            threading.Thread(target=call_presence.monitor, args=(tracker, stop, graph), daemon=True),
             threading.Thread(target=graph_worker, args=(stop, graph), daemon=True),
         ]
         for worker in workers:
@@ -304,7 +305,9 @@ def create_app(port=49173):
                     return reply(tracker.Reply(404))
         elif area == "activity":
             with tracker.connect() as db:
-                if action == "log":
+                if action in ("call-confirm", "call-dismiss"):
+                    call_presence.review(db, data, pages.zone(), action == "call-confirm")
+                elif action == "log":
                     zone = pages.zone()
                     activity.log_manual(db, local_time(data["start"], zone), local_time(data["end"], zone),
                                         data["kind"], data.get("detail", "").strip())
