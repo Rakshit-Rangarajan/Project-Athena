@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+from datetime import datetime, timedelta
 from ctypes import wintypes
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog
 import webbrowser
 
+from app.jira_quick_connect import load_connection
+from app.jira_worklog import JiraClient, JiraError
 from app.local_model import speak_wav
 from companion.windows_alerts import Companion
 
@@ -274,11 +277,70 @@ class OfficeCompanion(Companion):
         if not description or not description.strip():
             self.detail.set("Work activity review cancelled.")
             return
-        issue = suggest_worklog_issue(description)
-        if issue:
-            self.detail.set(f"Suggested Jira issue: {issue}. Preview only.")
+        self.detail.set("Searching Jira for matching issues…")
+        threading.Thread(target=self.find_worklog_issues, args=(description.strip(),), daemon=True).start()
+
+    def find_worklog_issues(self, description):
+        try:
+            connection = load_connection()
+        except Exception:
+            self.events.put(("info", "Saved Jira settings could not be opened. Open Jira Quick Connect."))
+            return
+        if connection is None:
+            self.events.put(("info", "Open Jira Quick Connect from the Start menu to connect Jira."))
+            return
+        client = JiraClient(connection)
+        try:
+            issues = client.find_issues(description, suggest_worklog_issue(description))
+        except (JiraError, KeyError, TypeError) as error:
+            self.events.put(("info", str(error) if isinstance(error, JiraError) else "Unexpected Jira issue response."))
+            return
+        self.events.put(("worklog_matches", (client, description, issues)))
+
+    def confirm_worklog(self, client, description, issues):
+        if not issues:
+            self.detail.set("No Jira issues matched. Try a more specific description or say the issue key.")
+            return
+        if len(issues) == 1:
+            key, title = issues[0]
         else:
-            self.detail.set("No single Jira issue key found. Include a key such as PROJECT-123 and try again.")
+            choices = "\n".join(f"{number}. {key} — {title}"
+                                for number, (key, title) in enumerate(issues, 1))
+            selection = simpledialog.askinteger(
+                "Choose a Jira issue", choices, minvalue=1, maxvalue=len(issues), parent=self.root,
+            )
+            if selection is None:
+                self.detail.set("Work logging cancelled.")
+                return
+            key, title = issues[selection - 1]
+        minutes = simpledialog.askinteger(
+            "Worklog duration", f"How many minutes did you spend on {key} — {title}?",
+            minvalue=1, maxvalue=1440, parent=self.root,
+        )
+        if minutes is None:
+            self.detail.set("Work logging cancelled.")
+            return
+        started = datetime.now().astimezone() - timedelta(minutes=minutes)
+        if not messagebox.askyesno(
+            "Confirm Jira worklog",
+            f"Log {minutes} minutes on {key} — {title}?\n"
+            f"Start: {started:%Y-%m-%d %H:%M %Z}\n\n{description}",
+            default=messagebox.NO, parent=self.root,
+        ):
+            self.detail.set("Work logging cancelled.")
+            return
+        self.detail.set(f"Submitting worklog to {key}…")
+        threading.Thread(
+            target=self.submit_worklog, args=(client, key, description, minutes, started), daemon=True,
+        ).start()
+
+    def submit_worklog(self, client, key, description, minutes, started):
+        try:
+            worklog = client.log_work(key, description, minutes, started)
+        except (JiraError, KeyError, TypeError):
+            self.events.put(("info", f"Could not confirm the worklog on {key}. Check Jira before trying again."))
+            return
+        self.events.put(("info", f"Logged {minutes} minutes on {key} (worklog {worklog})."))
 
     def drain(self):
         try:
@@ -295,6 +357,8 @@ class OfficeCompanion(Companion):
                     ).start()
                 elif kind == "worklog_review":
                     self.review_worklog(value)
+                elif kind == "worklog_matches":
+                    self.confirm_worklog(*value)
                 elif kind == "action":
                     try:
                         self.hotkey(value)
