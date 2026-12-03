@@ -5,7 +5,7 @@ Start with workflows Athena can run locally from information it already has. Add
 | Priority | Feature | What Athena would do |
 |---|---|---|
 | 1 | Morning brief | Build a daily brief before the workday using commitments, the calendar, and active goals. Surface the first actionable task and the next meeting. |
-| 2 | Automatic replanning | Watch for calendar changes and deadlines. Recalculate remaining focus blocks and explain what moved. |
+| 2 | Automatic replanning | Shipped in PRs #37 and #38. Office updates its focus plan while open and explains changes. |
 | 3 | Waiting-for follow-ups | Identify commitments waiting on someone, ask for the missing owner or date if needed, and draft a follow-up when it becomes due. |
 | 4 | Meeting preparation | Prepare a short agenda and open questions from linked commitments. Create a draft list of follow-up tasks from notes the user adds. |
 | 5 | Inbox and meeting capture | Suggest commitments, owners, and dates from selected Outlook messages, Teams threads, or meeting notes. Show the source and ask about ambiguous details. |
