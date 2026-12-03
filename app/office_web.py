@@ -1,0 +1,202 @@
+"""Office dashboard components and assistant actions."""
+
+import datetime as dt
+from zoneinfo import ZoneInfo
+
+from app import activity, goals, local_model, office, office_calendar
+
+
+class OfficeView:
+    def __init__(self, tracker):
+        self.tracker = tracker
+        self.form = tracker.form
+        self.esc = tracker.esc
+
+    def data(self):
+        day = self.tracker.today()
+        with self.tracker.connect() as db:
+            return day, office.profile(db), office.priorities(db, day)
+
+    def speak(self, output):
+        return f'<p class="assistant-reply">{self.esc(output)}</p>'
+
+    def schedule(self, day):
+        zone = ZoneInfo(self.tracker.preferences()["timezone"])
+        day = dt.date.fromisoformat(day)
+        start, end = office_calendar.local_bounds(day, zone)
+        with self.tracker.connect() as db:
+            events = office_calendar.events(db, start, end, zone)
+            active_goals = [goal for goal in goals.all_goals(db, zone, day) if goal["active"]]
+        return zone, events, active_goals
+
+    def overview(self, rows, calendar, active_goals):
+        focus = next((row for row in rows if office.actionable(row)), None)
+        now = self.tracker.utc_now().isoformat()
+        meeting = next((event for event in calendar if event["busy"] and event["end"] > now), None)
+        esc = self.esc
+        focus_item = (f'<p><a href="/task?id={focus["id"]}">{esc(focus["title"])}</a></p>'
+                      if focus else '<p>No actionable commitments.</p>')
+        meeting_item = (f'<p>{esc(meeting["title"])}<br>{esc(meeting["start_label"])}</p>'
+                        if meeting else '<p>No upcoming busy blocks today.</p>')
+        goal_items = "".join(f'<li>{esc(goal["title"])} · {goal["progress"]}/{goal["target"]}</li>'
+                             for goal in active_goals[:3])
+        goals_block = f"<ul>{goal_items}</ul>" if goal_items else "<p>No active goals.</p>"
+        return (f'<h2>Next priority</h2>{focus_item}'
+                f'<h2><a href="/calendar">Next calendar block</a></h2>{meeting_item}'
+                f'<h2><a href="/goals">Active goals</a></h2>{goals_block}')
+
+    def body(self, *, minutes=None, answer="", followup="", token=""):
+        day, prefs, rows = self.data()
+        zone, events, active_goals = self.schedule(day)
+        esc, form = self.esc, self.form
+        focus = prefs.get("focus_minutes", "")
+        context = esc(prefs.get("context", ""))
+        checked = " checked" if prefs.get("learning", "on") == "on" else ""
+        if token:
+            hidden = f'<input type="hidden" name="dialogue" value="{esc(token)}">'
+            answer_block = self.speak(followup)
+            answer_block += form("/office/ask", hidden +
+                '<label>Your answer<textarea name="question" required maxlength="600" rows="2"></textarea></label>'
+                '<button>Continue</button>')
+            answer_block += form("/office/ask", hidden +
+                '<button name="best_effort" value="1">Answer with what you know</button> '
+                '<a href="/office">Start a new question</a>')
+        else:
+            answer_block = self.speak(answer) if answer else ""
+            answer_block += form("/office/ask",
+                '<label>Your question<textarea name="question" required maxlength="600" rows="2" '
+                'placeholder="How should I prepare for my next deadline?"></textarea></label><button>Ask Athena</button>')
+            answer_block += form("/office/ask", '<button name="question" value="Summarize my work today">Summarize my day</button>')
+        if not local_model.MODEL.is_file():
+            answer_block += '<p>The local model is available in the Windows office package.</p>'
+        plan_label = "How many minutes can you focus today?" if not focus else "Focus time available today"
+        plan_form = form("/office/plan",
+            f'<label>{plan_label}<input type="number" name="minutes" min="0" max="720" '
+            f'value="{esc(minutes if minutes is not None else focus)}" required></label>'
+            '<label class="check"><input type="checkbox" name="remember" value="1"> Remember as my default</label>'
+            '<button>Build plan</button>')
+        plan = self.plan(rows, minutes, zone, [event for event in events if event["busy"]]) if minutes is not None else ""
+        settings = form("/office/preferences",
+            f'<label>Planning preferences<textarea name="context" rows="3" maxlength="600" '
+            f'placeholder="Examples: protect mornings for review work, keep check-ins brief">{context}</textarea></label>'
+            f'<label class="check"><input type="checkbox" name="learning" value="on"{checked}> '
+            'Learn from my priority feedback</label><button>Save preferences</button>')
+        with self.tracker.connect() as db:
+            scores = office.priority_scores(db)
+        signals = ", ".join(f"{name} ({value:+d})" for name, value in sorted(scores.items()) if value)
+        settings += f'<p>Learned category adjustments: {esc(signals or "none yet")}</p>'
+        settings += '<details><summary>Clear learned preferences</summary><p>This clears planning defaults, ' \
+                    'priority feedback and pending questions.</p>' + form(
+                        "/office/reset", "<button>Clear learning</button>") + "</details>"
+        shortlist = "".join(self.priority(row, checked != "") for row in rows[:12])
+        content = (
+            f'<section><h2>Plan my day</h2>{plan_form}{plan}</section>'
+            f'<section><h2>Ask Athena</h2>{answer_block}</section>'
+            f'<section><h2>Open priorities</h2>{shortlist or "<p>No open commitments.</p>"}</section>'
+            f'<section><h2>Planning preferences</h2>{settings}</section>'
+        )
+        return content, self.overview(rows, events, active_goals)
+
+    def priority(self, row, learning):
+        esc, form = self.esc, self.form
+        task_id = row["id"]
+        hidden = f'<input type="hidden" name="id" value="{task_id}">'
+        estimate = form("/office/estimate", hidden +
+            f'<label>Estimate in minutes<input name="minutes" type="number" min="5" max="480" '
+            f'value="{row["minutes"] or ""}" placeholder="25" required></label><button>Save estimate</button>')
+        vote = form("/office/vote", hidden +
+            '<button name="direction" value="higher">Higher priority</button> '
+            '<button name="direction" value="lower">Lower priority</button>') if learning else ""
+        due = row["due"] or "No deadline"
+        return (f'<article><div><h3><a href="/task?id={task_id}">{esc(row["title"])}</a></h3>'
+                f'<p>{esc(due)} · {esc(row["kind"])} · {esc(row["status"])}</p>{vote}</div>{estimate}</article>')
+
+    def plan(self, rows, minutes, zone, busy):
+        windows = office.free_windows(self.tracker.utc_now(), zone, busy)
+        planned, remaining, followups = office.build_plan(rows, minutes, windows)
+        esc = self.esc
+        items = "".join(
+            f'<li>{row["start"]:%H:%M}–{row["end"]:%H:%M} · <a href="/task?id={row["id"]}">{esc(row["title"])}</a> · {row["duration"]} min'
+            f'{" (default estimate)" if row["minutes"] is None else ""}</li>'
+            for row in planned)
+        waiting = "".join(f'<li><a href="/task?id={row["id"]}">{esc(row["title"])}</a></li>'
+                          for row in followups[:5])
+        result = (f'<h3>Suggested time blocks</h3><p>{minutes - remaining} min planned · '
+                  f'{remaining} min unallocated · Workday 09:00–18:00</p>')
+        result += f'<ol>{items}</ol>' if items else '<p>No open commitment fits the available time.</p>'
+        if waiting:
+            result += f'<h3>Follow up separately</h3><ul>{waiting}</ul>'
+        if busy:
+            result += '<h3>Calendar commitments</h3><ul>' + ''.join(
+                f'<li>{esc(event["start_label"])} – {esc(event["end_label"])} · {esc(event["title"])}</li>'
+                for event in busy) + '</ul>'
+        return result
+
+    def ask(self, fields):
+        token = fields.get("dialogue") or None
+        best_effort = bool(token and fields.get("best_effort") == "1")
+        question = fields.get("question", "").strip()
+        if best_effort:
+            question = "Give a best-effort answer to my request using the details you have. State assumptions if needed."
+        if not 0 < len(question) <= 600:
+            raise ValueError("Enter a question or follow-up of up to 600 characters.")
+        now = self.tracker.utc_now()
+        day, prefs, rows = self.data()
+        if token:
+            with self.tracker.connect() as db:
+                messages, version = office.load_dialogue(db, token, now)
+        else:
+            messages, version = [], 0
+        messages.append({"role": "user", "text": question})
+        if len(messages) > 7:
+            messages = messages[:1] + messages[-6:]
+        zone, events, active_goals = self.schedule(day)
+        start, end = office_calendar.local_bounds(dt.date.fromisoformat(day), zone)
+        with self.tracker.connect() as db:
+            totals, _, _ = activity.report(db, start, end)
+            completed = db.execute("""
+                SELECT t.title FROM tasks t JOIN events e ON e.task_id=t.id
+                WHERE t.status='completed' AND e.event='Status changed manually to completed'
+                  AND e.happened>=? AND e.happened<?
+                GROUP BY t.id ORDER BY MAX(e.happened) DESC LIMIT 8
+            """, (start.isoformat(), end.isoformat()))
+            outcomes = {"completed": [row["title"][:100] for row in completed],
+                        "recorded_minutes": {kind: round(span / 60) for kind, span in totals.items()}}
+        kind, output = local_model.respond(messages, rows, prefs, day,
+                                          calendar=events, goals=active_goals, outcomes=outcomes,
+                                          best_effort=best_effort)
+        if kind == "question":
+            messages.append({"role": "assistant", "text": output[:600]})
+            with self.tracker.connect() as db:
+                token = office.save_dialogue(db, token, version, messages, now)
+            return self.body(followup=output, token=token)
+        if token:
+            with self.tracker.connect() as db:
+                office.save_dialogue(db, token, version, [], now)
+        return self.body(answer=output)
+
+    def action(self, name, fields):
+        if name == "ask":
+            return self.ask(fields)
+        with self.tracker.connect() as db:
+            if name == "plan":
+                minutes = office.bounded_minutes(fields.get("minutes"), 0, 720, "available focus time")
+                if fields.get("remember") == "1":
+                    office.set_profile(db, "focus_minutes", minutes)
+            elif name == "preferences":
+                context = fields.get("context", "").strip()
+                if len(context) > 600:
+                    raise ValueError("Keep planning preferences within 600 characters.")
+                office.set_profile(db, "context", context)
+                office.set_profile(db, "learning", "on" if fields.get("learning") == "on" else "off")
+            elif name == "vote":
+                if office.profile(db).get("learning", "on") == "off":
+                    raise ValueError("Enable priority learning in planning preferences.")
+                office.vote(db, int(fields["id"]), fields.get("direction"))
+            elif name == "estimate":
+                office.set_estimate(db, int(fields["id"]), fields.get("minutes"))
+            elif name == "reset":
+                office.reset_learning(db)
+        if name == "plan":
+            return self.body(minutes=minutes)
+        return None

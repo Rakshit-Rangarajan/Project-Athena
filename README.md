@@ -1,51 +1,40 @@
-# Personal commitment assistant — first working build
+# Athena Office
 
-The display name comes from `assistant_identity.json`. No code or data migrations are needed to rename it.
+Athena is a local Windows office workspace for commitments, goals, calendar, and focus time. It can suggest a plan around meetings, answer questions using a local model, and ask for missing details.
 
-## Run locally
+## Start on Windows
 
-Python 3.11+ with timezone data (tzdata on systems without an OS timezone database):
+For the simplest install, double-click `Athena-Office-Setup-Windows-x64.exe` and follow the setup wizard. It installs everything offline for your Windows account and creates Start menu entries for Athena and its desktop companion.
 
-```sh
-python app/main.py
+For the portable ZIP or the source checkout, extract the ZIP if applicable, then run these commands in PowerShell from that folder.
+
+```powershell
+.\Install-Athena.ps1
+.\Start-Athena.cmd
 ```
 
-Open http://127.0.0.1:49173. Stop with Ctrl+C. Data lives in `data/tracker.sqlite3`. Set `ASSISTANT_PORT` to change the port. If occupied, startup fails clearly without stopping another application.
+Open [Athena](http://127.0.0.1:49173). Run `Start-Athena-Companion.cmd` for global shortcuts and desktop reminders. Athena stores data in `data/tracker.sqlite3` relative to the app. To use a data folder from an earlier install, set `ASSISTANT_DATA_DIR` before starting Athena.
 
-## Run in Podman
+If port 49173 is in use, set `$env:ASSISTANT_PORT = '49174'` before starting the app and companion from the same PowerShell session.
+
+The [office guide](docs/OFFICE.md) covers preference learning, Microsoft 365, voice, activity, and release contents. See the [original enhancement plan](docs/ATHENA_ENHANCEMENT_PLAN.md) and the [autonomy backlog](docs/AUTONOMY_BACKLOG.md) for product direction.
+
+## Run the web workspace in Podman
 
 ```sh
-podman build -t localhost/personal-assistant:latest -f Containerfile .
+podman build --format docker -t localhost/personal-assistant:latest -f Containerfile .
 podman volume create personal-assistant-data
 podman run -d --name personal-assistant -p 127.0.0.1:49173:49173 -v personal-assistant-data:/data localhost/personal-assistant:latest
-podman stop personal-assistant
-podman start personal-assistant
 ```
 
-These commands have been prepared, not executed in this environment. No restart policy is enabled for manual runs. Windows/macOS require a running Podman machine first. Do not expose the host port to a network: this first build has no multi-user authentication.
+The container includes the web workspace, calendar-file import, and rule-based planning. Use the native Windows package for the bundled model, voice, Windows activity sampling, and encrypted Microsoft calendar connection.
 
-## Optional Linux session startup
-
-After building the image, copy both files from `deploy/` into `~/.config/containers/systemd/`, run `systemctl --user daemon-reload`, then `systemctl --user start personal-assistant.service`. Quadlet generates startup units from the included Install section. Manual stop: `systemctl --user stop personal-assistant.service`; it stays stopped until explicit start or the next session. Removing the Quadlet container file and reloading disables session startup. This is a Linux template, pending target-machine verification; Windows/macOS startup needs an OS-specific launcher.
-
-## Working now
-
-- Create local commitments in three categories; store owner, due date, status and notes.
-- Today (due today and overdue), All commitments, and Waiting for views.
-- Explicit status updates, including completion; persistent SQLite storage and audit events.
-- Phrase commands for today/waiting/all; add or replace aliases in Settings.
-- Preferred form of address and configurable timezone.
-- Centralized assistant name and responsive dashboard with text-labeled status colors.
-- Local binding, request size limits, escaped content, form tokens and restrictive response headers.
-
-## Not implemented yet
-
-OS notifications, automatic reminder scheduling, editing/snoozing existing tasks, model inference, MCP synchronization, reply detection, meeting recording/transcription, speech output, wake-word detection, theme switching, bundled fonts, exports and backups. No microphone is opened; no AI provider or work-service integration is connected. Settings label these capabilities unavailable rather than pretending they work.
-
-## Check
+## Develop
 
 ```sh
-python -m unittest discover -s tests -v
+python -m pip install -r requirements-web.txt
+python -m app.web
+python tools/test_coverage.py --output coverage-report
 ```
 
-The project intentionally uses no frontend JavaScript and no external Python packages for its core. Voice will need separate recognition models and a Python desktop companion. Do not enable background audio or transmit enterprise content while those components are unconfigured.
+The API schema is at `/api/openapi.json`. `python app/main.py` still runs the original tracker entry point for existing scripts. On Windows x64 with Python 3.12, run `python tools/package_windows.py --fetch` to download the verified model files and build the offline ZIP. Add `--installer "C:\Path\To\ISCC.exe"` to also build the setup executable with Inno Setup 7.

@@ -1,0 +1,287 @@
+"""Global shortcuts and optional local Windows speech."""
+
+import argparse
+import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import queue
+import struct
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import messagebox
+import webbrowser
+
+from app.local_model import speak_wav
+from companion.windows_alerts import Companion
+
+
+HOTKEYS = {
+    "PALETTE": "Ctrl+Alt+A", "CAPTURE": "Ctrl+Alt+Q", "SNOOZE": "Ctrl+Alt+S",
+    "COMPLETE": "Ctrl+Alt+Enter", "VOICE": "Ctrl+Alt+V",
+}
+MODIFIERS = {"ctrl": 2, "alt": 1, "shift": 4, "win": 8}
+VOICE_COMMANDS = {
+    "plan my day": "/office", "show calendar": "/calendar", "show goals": "/goals",
+    "show commitments": "/?view=today", "show reminders": "/?view=reminders",
+    "show activity": "/activity",
+}
+
+
+def parse_hotkey(value):
+    pieces = [part.strip().lower() for part in value.split("+")]
+    control, key = pieces[:-1], pieces[-1]
+    if not control or any(mod not in MODIFIERS for mod in control) or len(set(control)) != len(control):
+        raise ValueError("Use modifiers followed by a letter, number, or Enter.")
+    if key == "enter":
+        virtual = 13
+    elif len(key) == 1 and key.isascii() and key.isalnum():
+        virtual = ord(key.upper())
+    else:
+        raise ValueError("Use modifiers followed by a letter, number, or Enter.")
+    return 0x4000 | sum(MODIFIERS[mod] for mod in control), virtual
+
+
+def hotkey_listener(stop, out):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
+    user.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
+    user.PeekMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT,
+                                  wintypes.UINT, wintypes.UINT)
+    out.put(("info", "Global shortcuts ready."))
+    registered, conflicts = {}, []
+    for index, (action, default) in enumerate(HOTKEYS.items(), 1):
+        value = os.getenv("ATHENA_HOTKEY_" + action, default)
+        if not value:
+            continue
+        try:
+            flags, virtual = parse_hotkey(value)
+        except ValueError:
+            conflicts.append(value)
+            continue
+        if user.RegisterHotKey(None, index, flags, virtual):
+            registered[index] = action
+        else:
+            conflicts.append(value)
+    if conflicts:
+        out.put(("info", "Unavailable shortcuts: " + ", ".join(conflicts)))
+    try:
+        message = wintypes.MSG()
+        while not stop.wait(0.05):
+            while user.PeekMessageW(ctypes.byref(message), None, 0x0312, 0x0312, 1):
+                if action := registered.get(message.wParam):
+                    out.put(("action", action))
+    finally:
+        for index in registered:
+            user.UnregisterHotKey(None, index)
+
+
+def powershell(script, *, environment=None, timeout=15):
+    executable = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return subprocess.run([str(executable), "-NoProfile", "-NonInteractive", "-Command",
+                           "$ErrorActionPreference='Stop'; " + script],
+        capture_output=True, text=True, timeout=timeout,
+        env=environment, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+
+
+def recognize():
+    script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
+        "$words = New-Object System.Speech.Recognition.Choices; "
+        "$words.Add([string[]]@('plan my day','show calendar','show goals','show commitments','show reminders','show activity')); "
+        "$builder = New-Object System.Speech.Recognition.GrammarBuilder; "
+        "$builder.Culture = $engine.RecognizerInfo.Culture; $builder.Append($words); "
+        "$engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder))); "
+        "$engine.SetInputToDefaultAudioDevice(); "
+        "$result = $engine.Recognize([TimeSpan]::FromSeconds(5)); "
+        "if ($result -and $result.Confidence -ge 0.55) { Write-Output $result.Text }; "
+        "$engine.Dispose()"
+    )
+    return powershell(script).stdout.strip().lower()
+
+
+def recognition_action(out):
+    try:
+        heard = recognize()
+        if heard in VOICE_COMMANDS:
+            out.put(("open", VOICE_COMMANDS[heard]))
+        else:
+            out.put(("info", "No command recognized. Try “show calendar” or “plan my day”."))
+    except (subprocess.SubprocessError, OSError):
+        out.put(("info", "Windows Speech Recognition is unavailable for the current microphone or language."))
+
+
+def wake_listener(stop, out):
+    key, keyword = os.getenv("ATHENA_PICOVOICE_KEY"), os.getenv("ATHENA_WAKE_KEYWORD")
+    if not key or not keyword or not Path(keyword).is_file():
+        out.put(("info", "Wake word needs a Picovoice key and Windows keyword file."))
+        return
+    try:
+        import pvporcupine
+        import sounddevice
+
+        detector = pvporcupine.create(access_key=key, keyword_paths=[keyword])
+        try:
+            out.put(("info", "Wake word listening locally."))
+            while not stop.is_set():
+                with sounddevice.RawInputStream(samplerate=detector.sample_rate, channels=1,
+                        dtype="int16", blocksize=detector.frame_length) as mic:
+                    while not stop.is_set():
+                        raw, overflow = mic.read(detector.frame_length)
+                        if not overflow and detector.process(struct.unpack(f"<{detector.frame_length}h", raw)) >= 0:
+                            break
+                if not stop.is_set():
+                    recognition_action(out)
+        finally:
+            detector.delete()
+    except Exception:
+        out.put(("info", "The wake word could not start. Check the microphone, key and keyword file."))
+
+
+def playback(text):
+    import winsound
+
+    try:
+        winsound.PlaySound(speak_wav(text), winsound.SND_MEMORY)
+    except Exception:
+        environment = {**os.environ, "ATHENA_SPEAK_TEXT": text}
+        powershell("Add-Type -AssemblyName System.Speech; "
+                   "$speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                   "$speaker.Speak($env:ATHENA_SPEAK_TEXT); $speaker.Dispose()",
+                   environment=environment, timeout=25)
+
+
+class OfficeCompanion(Companion):
+    def __init__(self, root, port, wake):
+        self.stop = threading.Event()
+        self.events = queue.SimpleQueue()
+        self.pending_voice = set()
+        self.voice_queue = queue.Queue()
+        self.listening = None
+        super().__init__(root, port)
+        root.title("Athena Office companion")
+        self.detail = tk.StringVar(value="")
+        tk.Label(root, textvariable=self.detail, wraplength=360).pack(pady=4, padx=12)
+        tk.Button(root, text="Open command palette", command=lambda: self.open("/office#commands")).pack(pady=4)
+        if not wake:
+            tk.Button(root, text="Listen for a command", command=self.listen).pack(pady=4)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        threading.Thread(target=hotkey_listener, args=(self.stop, self.events), daemon=True).start()
+        threading.Thread(target=self.speech_worker, daemon=True).start()
+        if wake:
+            threading.Thread(target=wake_listener, args=(self.stop, self.events), daemon=True).start()
+        root.after(100, self.drain)
+
+    def close(self):
+        self.stop.set()
+        self.voice_queue.put(None)
+        self.root.destroy()
+
+    def listen(self):
+        if self.listening is None or not self.listening.is_alive():
+            self.detail.set("Listening for a supported command…")
+            self.listening = threading.Thread(target=recognition_action, args=(self.events,), daemon=True)
+            self.listening.start()
+
+    def open(self, path):
+        webbrowser.open(self.base + path)
+
+    def request(self, path, fields=None):
+        if path != "/alerts":
+            return super().request(path, fields)
+        snapshot = super().request("/desktop/alerts")
+        for item in snapshot["voice"]:
+            if item["id"] not in self.pending_voice:
+                self.pending_voice.add(item["id"])
+                self.voice_queue.put(item)
+        return snapshot
+
+    def post(self, path, **fields):
+        token = super().request("/companion-token")["csrf"]
+        return super().request(path, {"csrf": token, **fields})
+
+    def speech_worker(self):
+        while not self.stop.is_set():
+            item = self.voice_queue.get()
+            if item is None or self.stop.is_set():
+                return
+            try:
+                # Recheck that snooze, dismissal or quiet hours did not change while queued.
+                current = super().request("/desktop/alerts")
+                if any(row["id"] == item["id"] for row in current["voice"]):
+                    playback(item["text"])
+                    self.post("/desktop/spoken", id=item["id"])
+            except Exception:
+                self.events.put(("info", "Speech playback could not finish."))
+            finally:
+                self.events.put(("spoken", item["id"]))
+
+    def hotkey(self, action):
+        if action in ("PALETTE", "CAPTURE"):
+            self.open("/office#commands" if action == "PALETTE" else "/office#capture-title")
+        elif action == "SNOOZE":
+            alerts = self.request("/alerts")["alerts"]
+            if alerts:
+                self.act(min(alerts, key=lambda alert: alert["deadline"]), "snooze")
+            else:
+                self.detail.set("No due reminders to snooze.")
+        elif action == "COMPLETE":
+            task = self.request("/desktop/top").get("task")
+            if task and messagebox.askyesno("Complete commitment", f'Mark “{task["title"]}” complete?', parent=self.root):
+                self.post("/status", id=task["id"], status="completed")
+            elif not task:
+                self.detail.set("No open commitments to complete.")
+        elif action == "VOICE":
+            self.post("/desktop/toggle-voice")
+            self.detail.set("Spoken reminders toggled. See Voice settings for the current state.")
+
+    def drain(self):
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "spoken":
+                    self.pending_voice.discard(value)
+                elif kind == "open":
+                    self.open(value)
+                elif kind == "action":
+                    try:
+                        self.hotkey(value)
+                    except (OSError, ValueError):
+                        self.detail.set("Athena is unavailable. Start the office server first.")
+                else:
+                    self.detail.set(value)
+        except queue.Empty:
+            self.root.after(100, self.drain)
+
+
+def run():
+    if sys.platform != "win32":
+        raise SystemExit("The office companion supports Windows.")
+    parser = argparse.ArgumentParser(description="Athena Windows office companion")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ASSISTANT_PORT", "49173")))
+    parser.add_argument("--wake", action="store_true", help="Start configured wake-word detection.")
+    args = parser.parse_args()
+    if not 1024 <= args.port <= 65535:
+        parser.error("Invalid port")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    lock = kernel.CreateMutexW(None, False, f"Local\\AthenaOfficeCompanion-{args.port}")
+    if not lock:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if ctypes.get_last_error() == 183:
+            raise SystemExit("Athena's companion is already open for this port.")
+        root = tk.Tk()
+        OfficeCompanion(root, args.port, args.wake)
+        root.mainloop()
+    finally:
+        kernel.CloseHandle(lock)
+
+
+if __name__ == "__main__":
+    run()
