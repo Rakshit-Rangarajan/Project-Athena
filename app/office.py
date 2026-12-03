@@ -106,13 +106,13 @@ def priorities(db, day):
     return sorted((dict(row) for row in rows), key=key)
 
 
-def free_windows(now, zone, busy):
+def free_windows(now, zone, busy, focus_start=time(9), focus_end=time(18)):
     local = now.astimezone(zone)
     rounded = local.replace(second=0, microsecond=0)
     if rounded < local:
         rounded += timedelta(minutes=1)
-    start = max(rounded, datetime.combine(local.date(), time(9), zone))
-    end = datetime.combine(local.date(), time(18), zone)
+    start = max(rounded, datetime.combine(local.date(), focus_start, zone))
+    end = datetime.combine(local.date(), focus_end, zone)
     windows = []
     for event in busy:
         first = datetime.fromisoformat(event["start"]).astimezone(zone)

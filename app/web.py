@@ -212,7 +212,7 @@ def create_app(port=49173):
         saved_day, _, saved_minutes = prefs.get("daily_plan", "").partition(":")
         minutes = int(saved_minutes) if saved_day == day and saved_minutes.isdecimal() else None
         zone, events, _ = office_view_logic.schedule(day)
-        _, fragment = office_view_logic.live_plan(day, minutes, zone, rows, events, revision)
+        _, fragment = office_view_logic.live_plan(day, minutes, zone, rows, events, revision, prefs=prefs)
         if fragment is None:
             return Response(status_code=204)
         return Response(fragment, media_type="text/html", headers={"Cache-Control": "no-store"})

@@ -106,8 +106,12 @@ class OfficeView:
             f'value="{esc(minutes if minutes is not None else focus)}" required></label>'
             '<label class="check"><input type="checkbox" name="remember" value="1"> Remember as my default</label>'
             '<button>Build plan</button>')
-        _, plan = self.live_plan(day, minutes, zone, rows, events)
+        _, plan = self.live_plan(day, minutes, zone, rows, events, prefs=prefs)
+        focus_start = esc(prefs.get("focus_start", "09:00"))
+        focus_end = esc(prefs.get("focus_end", "18:00"))
         settings = form("/office/preferences",
+            f'<label>Focus window starts<input type="time" name="focus_start" value="{focus_start}"></label>'
+            f'<label>Focus window ends<input type="time" name="focus_end" value="{focus_end}"></label>'
             f'<label>Planning preferences<textarea name="context" rows="3" maxlength="600" '
             f'placeholder="Examples: protect mornings for review work, keep check-ins brief">{context}</textarea></label>'
             f'<label class="check"><input type="checkbox" name="learning" value="on"{checked}> '
@@ -147,18 +151,21 @@ class OfficeView:
         return (f'<article><div><h3><a href="/task?id={task_id}">{esc(row["title"])}</a></h3>'
                 f'<p>{esc(due)} · {esc(row["kind"])} · {esc(row["status"])}</p>{vote}</div>{estimate}</article>')
 
-    def live_plan(self, day, minutes, zone, rows, events, revision=""):
+    def live_plan(self, day, minutes, zone, rows, events, revision="", *, prefs=None):
+        prefs = prefs or {}
+        focus_start = dt.time.fromisoformat(prefs.get("focus_start", "09:00"))
+        focus_end = dt.time.fromisoformat(prefs.get("focus_end", "18:00"))
         busy = [event for event in events if event["busy"]]
-        key = sha256(json.dumps([day, minutes, str(zone), rows, busy], default=str,
+        key = sha256(json.dumps([day, minutes, str(zone), str(focus_start), str(focus_end), rows, busy], default=str,
                                 sort_keys=True).encode()).hexdigest()
         if key == revision:
             return key, None
-        plan = self.plan(day, rows, minutes, zone, busy) if minutes is not None else ""
+        plan = self.plan(day, rows, minutes, zone, busy, focus_start, focus_end) if minutes is not None else ""
         return key, f'<div data-plan-revision="{key}">{plan}</div>'
 
-    def plan(self, day, rows, minutes, zone, busy):
+    def plan(self, day, rows, minutes, zone, busy, focus_start, focus_end):
         now = self.tracker.utc_now()
-        windows = office.free_windows(now, zone, busy)
+        windows = office.free_windows(now, zone, busy, focus_start, focus_end)
         planned, remaining, followups = office.build_plan(rows, minutes, windows)
         esc = self.esc
         items = "".join(
@@ -167,8 +174,8 @@ class OfficeView:
             for row in planned)
         waiting = "".join(f'<li><a href="/task?id={row["id"]}">{esc(row["title"])}</a></li>'
                           for row in followups[:5])
-        result = (f'<h3>Suggested time blocks</h3><p>Recalculated from the current calendar and open commitments when Office loads.</p><p>{minutes - remaining} min planned · '
-                  f'{remaining} min unallocated · Workday 09:00–18:00</p>')
+        result = (f'<h3>Suggested time blocks</h3><p>{minutes - remaining} min planned · '
+                  f'{remaining} min unallocated · Focus window {focus_start:%H:%M}–{focus_end:%H:%M}</p>')
         result += f'<ol>{items}</ol>' if items else '<p>No open commitment fits the available time.</p>'
         if waiting:
             result += f'<h3>Follow up separately</h3><ul>{waiting}</ul>'
@@ -300,6 +307,13 @@ class OfficeView:
                 context = fields.get("context", "").strip()
                 if len(context) > 600:
                     raise ValueError("Keep planning preferences within 600 characters.")
+                if "focus_start" in fields or "focus_end" in fields:
+                    start = dt.time.fromisoformat(fields.get("focus_start") or "09:00")
+                    end = dt.time.fromisoformat(fields.get("focus_end") or "18:00")
+                    if start.tzinfo or end.tzinfo or start >= end:
+                        raise ValueError("Choose a focus window with an end after its start.")
+                    office.set_profile(db, "focus_start", start.strftime("%H:%M"))
+                    office.set_profile(db, "focus_end", end.strftime("%H:%M"))
                 office.set_profile(db, "context", context)
                 office.set_profile(db, "learning", "on" if fields.get("learning") == "on" else "off")
             elif name == "vote":
