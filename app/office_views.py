@@ -1,9 +1,10 @@
 """Server-rendered pages for the office integrations."""
 
 from datetime import date, datetime, timedelta, timezone
+import re
 from zoneinfo import ZoneInfo
 
-from app import activity, call_presence, goals, office_calendar
+from app import activity, call_presence, goals, office, office_calendar
 
 
 def local_time(value, zone):
@@ -73,10 +74,12 @@ class Pages:
         with self.tracker.connect() as db:
             events = office_calendar.events(db, start, end, zone)
             synced = dict(db.execute("SELECT source, synced FROM office_calendar_state"))
+            commitments = office.priorities(db, day.isoformat())
         esc, form = self.esc, self.form
         items = "".join(f'<li><strong>{esc(event["title"])}</strong> · {esc(event["type"])}'
                         f'<p>{esc(event["start_label"])} – {esc(event["end_label"])}'
-                        f'{" · Free" if not event["busy"] else ""}</p></li>' for event in events)
+                        f'{" · Free" if not event["busy"] else ""}</p>'
+                        + self.meeting_prep(event, commitments) + '</li>' for event in events)
         settings = '<h2>Microsoft 365</h2>'
         if graph.configured:
             if graph.connected:
@@ -101,6 +104,21 @@ class Pages:
                     '<label>Or choose an .ics file<input id="calendar-file" type="file" accept=".ics,text/calendar"></label>'
                     '<p id="calendar-file-error" role="status"></p><button>Import calendar</button>')
                 + (form("/calendar/clear", "<button>Clear imported events</button>") if "file" in synced else "") + "</section>")
+
+    def meeting_prep(self, event, commitments):
+        if not event["busy"] or event["end"] <= self.tracker.utc_now().isoformat():
+            return ""
+        terms = set(re.findall(r"\b\w{4,}\b", event["title"].casefold()))
+        terms -= {"meeting", "private", "event", "with", "weekly", "daily"}
+        related = [row for row in commitments
+                   if terms.intersection(re.findall(r"\b\w{4,}\b", row["title"].casefold()))][:5]
+        agenda = "".join(
+            f'<li>Review <a href="/task?id={row["id"]}">{self.esc(row["title"])}</a> '
+            f'({self.esc(row["status"])}).</li>' for row in related
+        )
+        return ('<details><summary>Prepare for meeting</summary><h3>Suggested agenda</h3><ul>'
+                + agenda + '<li>Confirm decisions needed and unresolved blockers.</li>'
+                '<li>Agree on next steps, owners, and dates.</li></ul></details>')
 
     def activity(self, day_value):
         esc, form, options = self.esc, self.form, self.options
