@@ -49,6 +49,27 @@ class OfficeView:
                 f'<h3><a href="/calendar">Next calendar block</a></h3>{meeting_item}'
                 f'<h3><a href="/goals">Active goals</a></h3>{goal_summary}')
 
+    def waiting_followups(self, day, rows):
+        items = []
+        for row in rows:
+            if office.actionable(row):
+                continue
+            owner, due = row["owner"].strip(), row["due"]
+            title = self.esc(row["title"])
+            task_link = f'<a href="/task?id={row["id"]}">{title}</a>'
+            fields = f'{self.esc(owner) if owner else "Add an owner"} · {self.esc(due) if due else "Set a due date"}'
+            draft = ""
+            if owner and due and due <= day:
+                greeting = self.esc(owner)
+                draft = ('<details><summary>Review follow-up draft</summary>'
+                         f'<textarea aria-label="Follow-up draft" rows="4">Hi {greeting},\n\n'
+                         f'Could you share an update on “{title}” and let me know the next step?'
+                         '</textarea></details>')
+            items.append(f'<li>{task_link}<p>{fields}</p>{draft}</li>')
+        if not items:
+            return ""
+        return '<section><h2>Waiting for follow-up</h2><ul>' + "".join(items) + '</ul></section>'
+
     def body(self, *, minutes=None, answer="", followup="", token=""):
         day, prefs, rows = self.data()
         zone, events, active_goals = self.schedule(day)
@@ -99,7 +120,7 @@ class OfficeView:
             f'<section><h2>Open priorities</h2>{shortlist or "<p>No open commitments.</p>"}</section>'
             f'<section><h2>Planning preferences</h2>{settings}</section>'
         )
-        return content, self.overview(day, rows, events, active_goals)
+        return content + self.waiting_followups(day, rows), self.overview(day, rows, events, active_goals)
 
     def priority(self, row, learning):
         esc, form = self.esc, self.form
