@@ -51,3 +51,9 @@ The Setup EXE and portable ZIP include the app, signed Python 3.12.10 installer,
 ## Unscheduled Teams calls
 
 To enable call capture on Windows, add delegated Microsoft Graph `Presence.Read` to the same Entra app, set `ATHENA_TEAMS_PRESENCE=1` before launching Athena, and reconnect Microsoft 365. Tenant consent may be required. Athena checks your own presence about every 30 seconds. After an observed call, open **Activity → Teams calls to review** to adjust or dismiss the estimated interval. Confirming adds a local meeting time entry. Call audio and chat content are not collected. Unconfirmed estimates expire after 14 days. A call missed between samples or during a connectivity interruption can be entered under **Log time**.
+
+## Jira work logging
+
+During Windows installation, open Jira Quick Connect or skip it and use the Start menu entry later. For Jira Cloud, enter the site URL, Atlassian email, and a Jira API token for site URL authentication. For Jira Data Center, enter the HTTPS base URL and a personal access token. Windows protects the saved settings for the current user.
+
+In the Windows companion, choose **Listen for a command** and say **log my work**. Describe the activity when prompted, review the transcription, and select a Jira issue if several match. Enter the time spent in minutes. Athena suggests a start time by subtracting that duration from the current local time and shows it before submitting. Verify the issue and time, then confirm. If Athena cannot confirm the result, check the issue in Jira before retrying.
