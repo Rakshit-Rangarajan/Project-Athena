@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app import activity, goals, office_calendar
+from app import activity, call_presence, goals, office_calendar
 
 
 def local_time(value, zone):
@@ -110,6 +110,16 @@ class Pages:
         with self.tracker.connect() as db:
             prefs = activity.preferences(db)
             totals, apps, intervals = activity.report(db, start, end)
+            calls = call_presence.pending(db, start, end)
+        call_forms = "".join(
+            form("/activity/call-confirm",
+                 f'<input type="hidden" name="id" value="{row["id"]}">'
+                 f'<label>Start<input type="datetime-local" name="start" required value="{datetime.fromisoformat(row["start"]).astimezone(zone):%Y-%m-%dT%H:%M}"></label>'
+                 f'<label>End<input type="datetime-local" name="end" required value="{datetime.fromisoformat(row["end"]).astimezone(zone):%Y-%m-%dT%H:%M}"></label>'
+                 '<label>Note<input name="detail" maxlength="200"></label><button>Confirm call time</button>')
+            + form("/activity/call-dismiss", f'<button name="id" value="{row["id"]}">Dismiss call</button>')
+            for row in calls)
+        call_panel = (f"<section><h2>Teams calls to review</h2>{call_forms}</section>" if calls else "")
         category = "".join(f'<li>{esc(kind.title())} · {seconds / 60:.1f} min</li>'
                            for kind, seconds in sorted(totals.items()))
         processes = "".join(f'<li>{esc(name)} · {seconds / 60:.1f} min</li>' for name, seconds in apps)
@@ -135,6 +145,7 @@ class Pages:
                 f'<label>Date<input type="date" name="day" value="{day}"></label><button>Show date</button></form>'
                 f'{f"<ul>{category}</ul>" if category else "<p>No activity recorded for this day.</p>"}'
                 f'{f"<h3>App time</h3><ul>{processes}</ul>" if processes else ""}</section>'
+                f'{call_panel}'
                 f'<section><h2>Log time</h2>{manual}<ul>{logs}</ul></section>'
                 f'{f"<section><h2>Recent observed window titles</h2><ul>{titles}</ul></section>" if titles else ""}'
                 f'<section><h2>Tracking preferences</h2>{configured}</section>')
