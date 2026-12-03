@@ -84,7 +84,7 @@ def priorities(db, day):
     votes = priority_scores(db)
     next_week = (date.fromisoformat(day) + timedelta(days=7)).isoformat()
     rows = db.execute("""
-        SELECT t.id,t.title,t.kind,t.status,t.due,
+        SELECT t.id,t.title,t.kind,t.status,t.due,t.owner,
                COALESCE(v.value, 0) AS vote, e.minutes
         FROM tasks t
         LEFT JOIN office_priority_votes v ON t.id=v.task_id AND t.kind=v.kind
