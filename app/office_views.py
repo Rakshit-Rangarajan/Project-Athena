@@ -129,6 +129,8 @@ class Pages:
             prefs = activity.preferences(db)
             totals, apps, intervals = activity.report(db, start, end)
             calls = call_presence.pending(db, start, end)
+            gaps = activity.pending_gaps(db, start, end)
+            commitments = dict(db.execute('SELECT id,title FROM tasks'))
         call_forms = "".join(
             form("/activity/call-confirm",
                  f'<input type="hidden" name="id" value="{row["id"]}">'
@@ -138,13 +140,25 @@ class Pages:
             + form("/activity/call-dismiss", f'<button name="id" value="{row["id"]}">Dismiss call</button>')
             for row in calls)
         call_panel = (f"<section><h2>Teams calls to review</h2>{call_forms}</section>" if calls else "")
+        gap_forms = "".join(
+            f'<h3>{datetime.fromisoformat(row["start"]).astimezone(zone):%H:%M}–'
+            f'{datetime.fromisoformat(row["end"]).astimezone(zone):%H:%M}</h3>'
+            + form("/activity/gap-confirm",
+                   f'<input type="hidden" name="id" value="{row["id"]}">'
+                   '<label>What were you doing?<input name="detail" maxlength="200" required></label>'
+                   f'<label>Activity<select name="kind"><option value="">Choose automatically</option>{options(activity.TYPES)}</select></label>'
+                   '<label class="check"><input type="checkbox" name="link" value="off"> Skip commitment matching</label>'
+                   '<button>Log activity</button>')
+            + form("/activity/gap-dismiss", f'<button name="id" value="{row["id"]}">Dismiss gap</button>')
+            for row in gaps)
+        gap_panel = f"<section><h2>Unexplained time</h2>{gap_forms}</section>" if gaps else ""
         category = "".join(f'<li>{esc(kind.title())} · {seconds / 60:.1f} min</li>'
                            for kind, seconds in sorted(totals.items()))
         processes = "".join(f'<li>{esc(name)} · {seconds / 60:.1f} min</li>' for name, seconds in apps)
         logs = "".join(
             f'<li>{datetime.fromisoformat(row["start"]).astimezone(zone):%H:%M}–'
             f'{datetime.fromisoformat(row["end"]).astimezone(zone):%H:%M} · {esc(row["kind"])} '
-            f'{esc(row["detail"])} {form("/activity/delete", f"""<button name="id" value="{row["id"]}">Remove</button>""")}</li>'
+            f'{esc(row["detail"])} {esc(commitments.get(row["commitment_id"], ""))} {form("/activity/delete", f"""<button name="id" value="{row["id"]}">Remove</button>""")}</li>'
             for row in intervals if row["source"] == "manual")
         titles = "".join(f'<li>{esc(row["process"])} · {esc(row["detail"])}</li>' for row in reversed(intervals[-50:])
                          if row["source"] == "sample" and row["detail"])
@@ -163,7 +177,7 @@ class Pages:
                 f'<label>Date<input type="date" name="day" value="{day}"></label><button>Show date</button></form>'
                 f'{f"<ul>{category}</ul>" if category else "<p>No activity recorded for this day.</p>"}'
                 f'{f"<h3>App time</h3><ul>{processes}</ul>" if processes else ""}</section>'
-                f'{call_panel}'
+                f'{call_panel}{gap_panel}'
                 f'<section><h2>Log time</h2>{manual}<ul>{logs}</ul></section>'
                 f'{f"<section><h2>Recent observed window titles</h2><ul>{titles}</ul></section>" if titles else ""}'
                 f'<section><h2>Tracking preferences</h2>{configured}</section>')
