@@ -1,4 +1,5 @@
-"""Local commitment tracker. Python standard library; no external services enabled."""
+"""Commitment tracker and compatibility server."""
+from collections import namedtuple
 from contextlib import contextmanager
 import datetime as dt
 import html
@@ -7,17 +8,32 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from app import office
+
 DATA = Path(os.environ.get('ASSISTANT_DATA_DIR', ROOT / 'data'))
 STATUSES = ('open', 'in progress', 'waiting', 'blocked', 'completed')
 KINDS = ('my promise', 'promise to me', 'request')
 INTENTS = ('today', 'waiting', 'all')
 TOKEN = secrets.token_urlsafe(32)
+HTML = 'text/html; charset=utf-8'
+JSON = 'application/json'
+SECURITY_HEADERS = {
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
+                               "connect-src 'self'; media-src 'self'; form-action 'self'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'same-origin',
+}
+Reply = namedtuple('Reply', 'status content kind location', defaults=('', HTML, None))
 
 def identity():
     return json.loads((ROOT / 'assistant_identity.json').read_text())
@@ -56,6 +72,7 @@ def initialize():
         CREATE TABLE IF NOT EXISTS reminder_log (
         id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, event TEXT NOT NULL,
         happened TEXT NOT NULL);''')
+        office.initialize(db)
 
 class EditConflict(ValueError):
     pass
@@ -292,15 +309,18 @@ def options(values,selected=''):
 def form(action,body):
     return f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{TOKEN}">{body}</form>'
 
-def render(view='today',notice='',command_rows=None,task_id=None):
+def render(view='today',notice='',command_rows=None,task_id=None,workspace=None,navigation=False):
     prefs=preferences(); name=identity()['agent_name']
     rows=tasks(view) if command_rows is None else command_rows
     cards=''
+    deadline_input = ('<label>Local deadline<input type="datetime-local" name="deadline" required></label>'
+                      if navigation else '<label>Deadline with UTC offset<input name="deadline" '
+                      'placeholder="2026-10-14T18:00:00+05:30" required></label>')
     for r in rows:
         overdue=r['due'] and r['due']<today() and r['status']!='completed'
         cards+=f'''<article><div><span class="category">{esc(r['kind'])} · {esc(r['owner'] or 'Owner unset')}</span>
         <h3>{esc(r['title'])}</h3><a href="/task?id={r['id']}">Edit and view history</a><p>{esc(r['notes'])}</p><span class="due">{('Overdue · ' if overdue else '')+esc(r['due'] or 'No deadline')}</span></div>
-        <div class="task-action"><span class="status {esc(r['status'].replace(' ','-'))}">{esc(r['status'])}</span>'''+form('/status',f'<input type="hidden" name="id" value="{r["id"]}"><select aria-label="Task status" name="status">{options(STATUSES,r["status"])}</select><button>Update</button>')+form('/reminder',f'<input type="hidden" name="id" value="{r["id"]}"><label>Deadline with UTC offset<input name="deadline" placeholder="2026-10-14T18:00:00+05:30" required></label><label>Urgency<select name="urgency">{options(("normal","urgent"))}</select></label><button>Set / reschedule reminder</button>')+'</div></article>'
+        <div class="task-action"><span class="status {esc(r['status'].replace(' ','-'))}">{esc(r['status'])}</span>'''+form('/status',f'<input type="hidden" name="id" value="{r["id"]}"><select aria-label="Task status" name="status">{options(STATUSES,r["status"])}</select><button>Update</button>')+form('/reminder',f'<input type="hidden" name="id" value="{r["id"]}">{deadline_input}<label>Urgency<select name="urgency">{options(("normal","urgent"))}</select></label><button>Set / reschedule reminder</button>')+'</div></article>'
     if not cards:
         cards='<div class="empty">No commitments in this view. Add a task, or use All commitments to see undated work.</div>'
     titles={'reminders':'Reminders','today':'Today','all':'All commitments','waiting':'Waiting for','settings':'Settings'}
@@ -310,13 +330,126 @@ def render(view='today',notice='',command_rows=None,task_id=None):
     settings+=form('/alert-settings',f'<label>Snooze minutes<input name="snooze_minutes" type="number" min="1" max="1440" value="{esc(prefs.get("snooze_minutes","10"))}" required></label><label>Sound repeat minutes<input name="repeat_minutes" type="number" min="1" max="1440" value="{esc(prefs.get("repeat_minutes","5"))}" required></label><button>Save alert settings</button>')
     settings+='<h3>Command aliases</h3><p>Aliases route to saved task queries. They do not grant service access.</p><ul>'+''.join(f'<li>{esc(r[0])} → {esc(r[1])}</li>' for r in aliases)+'</ul>'
     settings+=form('/phrase','<label>Phrase<input name="phrase" required maxlength="240"></label><label>Action<select name="intent">'+options(INTENTS)+'</select></label><button>Save alias</button>')
-    settings+='<h3>Optional capabilities</h3><p>Wake word: unavailable / off. Microphone capture: unavailable / off. Ollama, Vertex AI, Outlook, Jira, Azure DevOps and Teams: not configured. No audio is captured and no content is sent to a model.</p><p>Rename the assistant in assistant_identity.json; restart to apply. The default wake keyword will use that name when the add-on is implemented.</p>'
-    add=form('/tasks','<label>Commitment<input name="title" required maxlength="240" placeholder="What needs to happen?"></label><div class="pair"><label>Category<select name="kind">'+options(KINDS)+'</select></label><label>Owner<input name="owner" placeholder="You or someone else"></label></div><div class="pair"><label>Due date<input type="date" name="due"></label><label>Status<select name="status">'+options(STATUSES)+'</select></label></div><label>Evidence / notes<textarea name="notes" rows="3" placeholder="Paste the source or context"></textarea></label><button>Add commitment</button>')
+    settings+='<p>Rename the assistant in assistant_identity.json and restart to apply.</p>'
+    if navigation:
+        settings += '<h3>Workspace export</h3>' + form('/workspace/export', '<button>Download workspace JSON</button>')
+    add=form('/tasks','<label>Commitment<input id="capture-title" name="title" required maxlength="240" placeholder="What needs to happen?"></label><div class="pair"><label>Category<select name="kind">'+options(KINDS)+'</select></label><label>Owner<input name="owner" placeholder="You or someone else"></label></div><div class="pair"><label>Due date<input type="date" name="due"></label><label>Status<select name="status">'+options(STATUSES)+'</select></label></div><label>Evidence / notes<textarea name="notes" rows="3" placeholder="Paste the source or context"></textarea></label><button>Add commitment</button>')
     command_form = form('/command','<label>Command<input name="phrase" placeholder="What\'s pending today?" required></label><button>Run command</button>')
+    if navigation:
+        command_form += ('<form action="/search" method="get"><label>Search title, owner or notes'
+                         '<input id="commitment-search" name="q" maxlength="240"></label>'
+                         '<div class="pair"><label>Category<select name="kind"><option value="">Any</option>'
+                         + options(KINDS) + '</select></label><label>Status<select name="status">'
+                         '<option value="">Any</option>' + options(STATUSES) +
+                         '</select></label></div><button>Search</button></form>')
+    links = [(v, label, '/?view=' + v) for v, label in titles.items()]
+    if navigation:
+        links = [('office','Office','/office'), *links,
+                 ('goals','Goals','/goals'), ('calendar','Calendar','/calendar'),
+                 ('activity','Activity','/activity'), ('voice','Voice','/voice')]
+    nav = ''.join(f'<a class="{"active" if view == v else ""}" href="{url}">{label}</a>'
+                  for v, label, url in links)
+    title = titles.get(view, 'Commitments') if workspace is None else workspace[0]
+    panel = (workspace[1] if workspace is not None else task_detail(task_id) if task_id is not None
+             else settings if view == 'settings' else reminder_panel() if view == 'reminders' else cards)
+    palette = ('<button type="button" id="open-palette" aria-keyshortcuts="Control+k">Commands</button>'
+               '<dialog id="palette"><label>Find a command<input id="palette-search" type="search"></label>'
+               '<ul id="palette-results"></ul><form method="dialog"><button>Close</button></form></dialog>'
+               '<script defer src="/assets/palette.js"></script>') if navigation else ''
+    greeting = f'Hello, {prefs["preferred_user_name"]}.' if prefs['preferred_user_name'] else ''
+    feedback = f'<div class="notice" role="status">{esc(notice)}</div>' if notice else ''
+    overview = (f'<aside class="panel office-overview" aria-label="Office overview">{workspace[2]}</aside>'
+                if workspace is not None and len(workspace) > 2 else '')
+    layout = 'layout office-layout' if overview else 'layout'
     return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Project {esc(name)}</title>
     <style>
     :root{{color-scheme:light;--ink:#20343e;--muted:#526671;--accent:#166459;--line:#d8e0de}}*{{box-sizing:border-box}}body{{margin:0;background:#f4f5ef;color:var(--ink);font:16px 'Aptos','Noto Sans',sans-serif}}header{{padding:24px 5%;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}}.brand{{font:700 26px 'Palatino Linotype',serif;letter-spacing:-.6px}}.mode{{font-size:13px;color:var(--accent)}}nav{{padding:20px 5%;display:flex;gap:12px;flex-wrap:wrap}}a{{color:var(--ink)}}nav a{{text-decoration:none;padding:10px 18px;border-radius:6px}}nav a.active{{background:var(--ink);color:white}}main{{max-width:1400px;margin:auto;padding:20px 5% 60px}}.eyebrow{{text-transform:uppercase;letter-spacing:2px;color:var(--accent);font-size:12px}}h1{{font:500 46px 'Palatino Linotype',serif;margin:12px 0}}h2{{font-size:21px}}h3{{margin:8px 0;font-size:19px}}p{{color:var(--muted);line-height:1.6;overflow-wrap:anywhere}}.layout{{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:28px}}.panel{{background:white;border:1px solid var(--line);border-radius:10px;padding:24px}}article{{display:flex;justify-content:space-between;gap:20px;padding:24px 0;border-bottom:1px solid var(--line)}}article p{{white-space:pre-wrap}}.category,.due{{font-size:13px;color:var(--muted)}}.task-action{{min-width:145px}}.status{{display:inline-block;border-radius:4px;background:#edf1ee;padding:6px 10px;font-size:12px}}.waiting{{background:#fff0ca;color:#725112}}.blocked{{background:#fae0dc;color:#8c3323}}.completed{{background:#dceee0;color:#205e34}}.in-progress{{background:#dceaf6;color:#285375}}label{{display:block;margin:16px 0 6px;font-size:13px}}input,select,textarea{{width:100%;margin-top:7px;border:1px solid #b4c4c1;border-radius:5px;padding:11px;font:inherit;background:white;color:var(--ink)}}button{{background:var(--accent);border:0;border-radius:5px;color:white;padding:12px 18px;margin-top:14px;font:inherit;cursor:pointer}}.pair{{display:grid;grid-template-columns:1fr 1fr;gap:12px}}.notice{{padding:14px;background:#e3ede6;margin-bottom:20px;border-radius:6px}}.empty{{padding:40px 0;color:var(--muted)}}:focus-visible{{outline:3px solid #b26328;outline-offset:3px}}footer{{padding-top:25px;font-size:12px;color:var(--muted)}}@media(max-width:850px){{.layout{{grid-template-columns:1fr}}h1{{font-size:36px}}article{{flex-direction:column}}header{{gap:15px}}}}
-    </style><header><div class="brand">{esc(name)}<span class="mode"> / personal workspace</span></div><div class="mode">Local tracker · voice off</div></header><nav>'''+''.join(f'<a class="{"active" if view==v else ""}" href="/?view={v}">{label}</a>' for v,label in titles.items())+f'''</nav><main><div class="eyebrow">Project {esc(name)} / first working build</div><h1>{esc(titles.get(view,'Commitments'))}</h1><p>{esc(('Hello, '+prefs['preferred_user_name']+'. ') if prefs['preferred_user_name'] else '')}Keep promises visible. Close them when delivery is confirmed.</p>{f'<div class="notice" role="status">{esc(notice)}</div>' if notice else ''}<div class="layout"><section class="panel">{task_detail(task_id) if task_id is not None else settings if view=='settings' else reminder_panel() if view=='reminders' else cards}</section><aside class="panel"><h2>Quick capture</h2>{add}<h2>Ask your tracker</h2>{command_form}<p>Today includes overdue tasks and tasks due today. Undated tasks remain in All commitments.</p></aside></div><footer>Persistent local storage · manual status changes · no automatic messages or recording. Typography uses installed fonts; bundled design fonts remain a release task.</footer></main></html>'''
+    .check input{{width:auto;margin:0 5px 0 0}}.panel>section+section{{border-top:1px solid var(--line);margin-top:26px;padding-top:8px}}
+    .assistant-reply{{white-space:pre-wrap;background:#eef4ee;padding:14px;border-radius:6px}}
+    aside{{align-self:start}}li{{margin:7px 0}}audio{{max-width:100%}}progress{{width:100%;accent-color:var(--accent)}}
+    .office-layout{{grid-template-areas:"main side" "overview overview"}}
+    .office-layout .workspace-main{{grid-area:main}}.office-layout .capture{{grid-area:side}}
+    .office-overview{{grid-area:overview}}
+    @media(min-width:1200px){{.office-layout{{grid-template-areas:"overview main side";
+      grid-template-columns:minmax(180px,.75fr) minmax(420px,2fr) minmax(250px,1fr);gap:20px}}}}
+    @media(max-width:850px){{.office-layout{{grid-template-areas:"main" "side" "overview"}}}}
+    dialog{{border:1px solid var(--line);border-radius:10px;width:min(520px,92vw);padding:24px;color:var(--ink)}}
+    dialog::backdrop{{background:#20343e99}}#palette-results{{padding-left:20px}}#palette-results a{{display:block;padding:6px}}
+    </style><header><div class="brand">{esc(name)}<span class="mode"> / office workspace</span></div>{palette}</header>
+    <nav>{nav}</nav><main><h1>{esc(title)}</h1>{f'<p>{esc(greeting)}</p>' if greeting else ''}{feedback}
+    <div class="{layout}"><section class="panel workspace-main">{panel}</section>
+    <aside class="panel capture"><h2>Quick capture</h2>{add}<h2>Find commitments</h2>{command_form}</aside>{overview}</div>
+    <footer>Stored on this device</footer></main></html>'''
+
+def read(path, navigation=False):
+    url = urlparse(path)
+    if url.path == '/alerts':
+        return Reply(200, json.dumps(alert_snapshot()), JSON)
+    if url.path == '/companion-token':
+        return Reply(200, json.dumps({'csrf': TOKEN}), JSON)
+    if url.path == '/health':
+        return Reply(200, '{"status":"ok"}', JSON)
+    if url.path == '/task':
+        try:
+            return Reply(200, render('all', task_id=int(parse_qs(url.query).get('id', [''])[0]), navigation=navigation))
+        except (ValueError, KeyError):
+            return Reply(404, 'Task was not found.')
+    if url.path != '/':
+        return Reply(404, 'Not found')
+    view = parse_qs(url.query).get('view', ['today'])[0]
+    if view not in ('today', 'all', 'waiting', 'settings', 'reminders'):
+        view = 'today'
+    return Reply(200, render(view, navigation=navigation))
+
+
+def write(path, fields, navigation=False):
+    if not secrets.compare_digest(fields.get('csrf', '').encode(), TOKEN.encode()):
+        return Reply(403, 'Invalid form token')
+    try:
+        if path == '/alert-action':
+            alert_action(int(fields['id']), fields['deadline'], fields['action'])
+        elif path == '/alert-settings':
+            values = {key: int(fields[key]) for key in ('snooze_minutes','repeat_minutes')}
+            if any(not 1 <= v <= 1440 for v in values.values()):
+                raise ValueError('Choose 1–1440 minutes.')
+            initialize_alerts()
+            with connect() as db:
+                for key, value in values.items():
+                    db.execute('UPDATE preferences SET value=? WHERE key=?', (str(value), key))
+        elif path == '/tasks':
+            add_task(fields)
+        elif path == '/status':
+            set_status(int(fields['id']), fields['status'])
+        elif path == '/edit':
+            task_id = int(fields['id'])
+            edit_task(task_id, fields, int(fields['version']))
+            return Reply(303, location=f'/task?id={task_id}')
+        elif path == '/reminder':
+            plan_reminder(int(fields['id']), fields['deadline'], fields.get('urgency', 'normal'))
+        elif path == '/snooze':
+            snooze_reminder(int(fields['id']), int(fields['minutes']))
+        elif path == '/settings':
+            ZoneInfo(fields['timezone'])
+            with connect() as db:
+                for key in ('preferred_user_name','timezone'):
+                    db.execute('UPDATE preferences SET value=? WHERE key=?', (fields[key][:200], key))
+        elif path == '/phrase':
+            phrase = fields['phrase'].strip().lower().rstrip('?!.')
+            if not phrase or len(phrase) > 240 or fields['intent'] not in INTENTS:
+                raise ValueError('Invalid phrase or intent.')
+            with connect() as db:
+                db.execute('INSERT OR REPLACE INTO phrases VALUES (?,?)', (phrase, fields['intent']))
+        elif path == '/command':
+            notice, rows = command(fields['phrase'])
+            return Reply(200, render('all', notice, rows, navigation=navigation))
+        else:
+            return Reply(404, 'Not found')
+        return Reply(303, location='/?view=all')
+    except EditConflict as error:
+        return Reply(409, render('all', str(error), navigation=navigation))
+    except (ValueError, KeyError, UnicodeError) as error:
+        return Reply(400, render('all', str(error), navigation=navigation))
+
 
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -327,62 +460,30 @@ class Handler(BaseHTTPRequestHandler):
         host=self.headers.get('Host','')
         allowed={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
         return host in allowed
-    def send(self,status,content,kind='text/html; charset=utf-8'):
-        data=content.encode(); self.send_response(status)
-        self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data)))
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
-        self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Cache-Control','no-store')
+    def send(self, reply):
+        data = reply.content.encode()
+        self.send_response(reply.status)
+        self.send_header('Content-Type', reply.kind)
+        self.send_header('Content-Length', str(len(data)))
+        for key, value in SECURITY_HEADERS.items():
+            self.send_header(key, value)
+        if reply.location:
+            self.send_header('Location', reply.location)
         self.end_headers(); self.wfile.write(data)
     def do_GET(self):
-        if not self.safe_request(): return self.send(403,'Invalid host')
-        url=urlparse(self.path)
-        if url.path=='/alerts': return self.send(200,json.dumps(alert_snapshot()),'application/json')
-        if url.path=='/companion-token': return self.send(200,json.dumps({'csrf':TOKEN}),'application/json')
-        if url.path=='/health': return self.send(200,'{"status":"ok"}','application/json')
-        if url.path=='/task':
-            try: return self.send(200,render('all',task_id=int(parse_qs(url.query).get('id',[''])[0])))
-            except (ValueError,KeyError): return self.send(404,'Task was not found.')
-        if url.path!='/': return self.send(404,'Not found')
-        view=parse_qs(url.query).get('view',['today'])[0]
-        if view not in ('today','all','waiting','settings','reminders'): view='today'
-        self.send(200,render(view))
+        self.send(read(self.path) if self.safe_request() else Reply(403, 'Invalid host'))
     def do_POST(self):
-        if not self.safe_request(): return self.send(403,'Invalid host')
+        if not self.safe_request():
+            return self.send(Reply(403, 'Invalid host'))
         try:
-            size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<20000: return self.send(413,'Request size rejected')
-            fields={k:v[0] for k,v in parse_qs(self.rfile.read(size).decode(),keep_blank_values=True).items()}
-            if not secrets.compare_digest(fields.get('csrf','').encode(),TOKEN.encode()): return self.send(403,'Invalid form token')
-            if self.path=='/alert-action': alert_action(int(fields['id']),fields['deadline'],fields['action'])
-            elif self.path=='/alert-settings':
-                values={key:int(fields[key]) for key in ('snooze_minutes','repeat_minutes')}
-                if any(not 1<=v<=1440 for v in values.values()): raise ValueError('Choose 1–1440 minutes.')
-                initialize_alerts()
-                with connect() as db:
-                    for key,value in values.items(): db.execute('UPDATE preferences SET value=? WHERE key=?',(str(value),key))
-            elif self.path=='/tasks': add_task(fields)
-            elif self.path=='/status': set_status(int(fields['id']),fields['status'])
-            elif self.path=='/edit':
-                task_id=int(fields['id'])
-                edit_task(task_id,fields,int(fields['version']))
-                self.send_response(303); self.send_header('Location',f'/task?id={task_id}'); self.end_headers(); return
-            elif self.path=='/reminder': plan_reminder(int(fields['id']),fields['deadline'],fields.get('urgency','normal'))
-            elif self.path=='/snooze': snooze_reminder(int(fields['id']),int(fields['minutes']))
-            elif self.path=='/settings':
-                ZoneInfo(fields['timezone'])
-                with connect() as db:
-                    for key in ('preferred_user_name','timezone'):
-                        db.execute('UPDATE preferences SET value=? WHERE key=?',(fields[key][:200],key))
-            elif self.path=='/phrase':
-                phrase=fields['phrase'].strip().lower().rstrip('?!.')
-                if not phrase or len(phrase)>240 or fields['intent'] not in INTENTS: raise ValueError('Invalid phrase or intent.')
-                with connect() as db: db.execute('INSERT OR REPLACE INTO phrases VALUES (?,?)',(phrase,fields['intent']))
-            elif self.path=='/command':
-                notice,rows=command(fields['phrase']); return self.send(200,render('all',notice,rows))
-            else: return self.send(404,'Not found')
-            self.send_response(303); self.send_header('Location','/?view=all'); self.end_headers()
-        except EditConflict as error: self.send(409,render('all',str(error)))
-        except (ValueError,KeyError,UnicodeError) as error: self.send(400,render('all',str(error)))
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size < 20000:
+                return self.send(Reply(413, 'Request size rejected'))
+            fields = {key: values[0] for key, values in parse_qs(
+                self.rfile.read(size).decode(), keep_blank_values=True).items()}
+        except (ValueError, UnicodeError) as error:
+            return self.send(Reply(400, render('all', str(error))))
+        self.send(write(self.path, fields))
     def log_message(self,*args): pass
 
 def run():
