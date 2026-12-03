@@ -44,6 +44,7 @@ Source: "{#Repo}\models\piper\en_US-hifi_tts_92-medium.onnx.json"; DestDir: "{ap
 Source: "{#Repo}\models\piper\MODEL_CARD"; DestDir: "{app}\models\piper"; Flags: ignoreversion
 
 [Icons]
+Name: "{group}\Jira Quick Connect"; Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: "-m app.jira_quick_connect"; WorkingDir: "{app}"
 Name: "{group}\Athena Office"; Filename: "{app}\Start-Athena.cmd"; Parameters: "--installed"; WorkingDir: "{app}"
 Name: "{group}\Athena Desktop Companion"; Filename: "{app}\Start-Athena-Companion.cmd"; WorkingDir: "{app}"
 Name: "{autodesktop}\Athena Office"; Filename: "{app}\Start-Athena.cmd"; Parameters: "--installed"; WorkingDir: "{app}"; Tasks: desktopicon
@@ -111,6 +112,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Venv, PythonExe: String;
+  ExitCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -124,5 +126,12 @@ begin
       AddQuotes(ExpandConstant('{app}\runtime\wheels')) + ' -r ' + AddQuotes(ExpandConstant('{app}\requirements.txt')),
       'Installing Athena dependencies');
     RunChecked(PythonExe, '-m pip check', 'Checking Athena dependencies');
+    if not WizardSilent then
+    begin
+      WizardForm.StatusLabel.Caption := 'Jira Quick Connect is optional.';
+      if not Exec(Venv + '\Scripts\pythonw.exe', '-m app.jira_quick_connect',
+        ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, ExitCode) then
+        Log('Jira Quick Connect could not be opened.');
+    end;
   end;
 end;
