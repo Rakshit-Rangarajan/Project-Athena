@@ -1,7 +1,7 @@
 """FastAPI entry point for the local office workspace."""
 
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 import hmac
 import json
 import os
@@ -251,7 +251,12 @@ def create_app(port=49173):
 
     @app.get("/desktop/alerts")
     def desktop_alerts():
-        return notifications.desktop_snapshot(tracker)
+        snapshot = notifications.desktop_snapshot(tracker)
+        now = tracker.utc_now()
+        with tracker.connect() as db:
+            gaps = activity.pending_gaps(db, now - timedelta(days=1), now)
+        snapshot["gap"] = dict(gaps[0]) if gaps else None
+        return snapshot
 
     @app.get("/desktop/top")
     def desktop_top():
@@ -322,6 +327,8 @@ def create_app(port=49173):
             with tracker.connect() as db:
                 if action in ("call-confirm", "call-dismiss"):
                     call_presence.review(db, data, pages.zone(), action == "call-confirm")
+                elif action in ("gap-confirm", "gap-dismiss"):
+                    activity.review_gap(db, data, action == "gap-confirm")
                 elif action == "log":
                     zone = pages.zone()
                     activity.log_manual(db, local_time(data["start"], zone), local_time(data["end"], zone),
@@ -330,6 +337,7 @@ def create_app(port=49173):
                     db.execute("DELETE FROM office_activity WHERE id=? AND source='manual'", (int(data["id"]),))
                 elif action == "clear":
                     db.execute("DELETE FROM office_activity WHERE source='sample'")
+                    db.execute("DELETE FROM office_gap_drafts")
                 elif action == "settings":
                     activity.configure(db, data.get("mode"), data.get("titles") == "1")
                 else:
@@ -350,6 +358,10 @@ def create_app(port=49173):
         if not hmac.compare_digest(data.get("csrf", "").encode(), tracker.TOKEN.encode()):
             return reply(tracker.Reply(403, "Invalid form token"))
         try:
+            if area == "desktop" and action in ("gap-confirm", "gap-dismiss"):
+                with tracker.connect() as db:
+                    activity.review_gap(db, data, action == "gap-confirm")
+                return reply(tracker.Reply(204))
             if (area, action) == ("desktop", "spoken"):
                 with tracker.connect() as db:
                     notifications.acknowledge(db, data.get("id", ""), tracker.utc_now())

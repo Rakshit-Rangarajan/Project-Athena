@@ -185,11 +185,15 @@ class OfficeCompanion(Companion):
         self.pending_voice = set()
         self.voice_queue = queue.Queue()
         self.listening = None
+        self.gap = None
         super().__init__(root, port)
         root.title("Athena Office companion")
         self.detail = tk.StringVar(value="")
         tk.Label(root, textvariable=self.detail, wraplength=360).pack(pady=4, padx=12)
         tk.Button(root, text="Open command palette", command=lambda: self.open("/office#commands")).pack(pady=4)
+        self.gap_button = tk.Button(root, text="What were you doing?", command=self.listen_for_gap)
+        if self.gap:
+            self.gap_button.pack(pady=4)
         if not wake:
             tk.Button(root, text="Listen for a command", command=self.listen).pack(pady=4)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -217,6 +221,10 @@ class OfficeCompanion(Companion):
         if path != "/alerts":
             return super().request(path, fields)
         snapshot = super().request("/desktop/alerts")
+        gap = snapshot.get("gap")
+        if gap != self.gap:
+            self.gap = gap
+            self.events.put(("gap_changed", gap))
         for item in snapshot["voice"]:
             if item["id"] not in self.pending_voice:
                 self.pending_voice.add(item["id"])
@@ -261,6 +269,39 @@ class OfficeCompanion(Companion):
         elif action == "VOICE":
             self.post("/desktop/toggle-voice")
             self.detail.set("Spoken reminders toggled. See Voice settings for the current state.")
+
+    def listen_for_gap(self):
+        if not self.gap or (self.listening and self.listening.is_alive()):
+            return
+        gap = self.gap.copy()
+        self.detail.set("Describe the activity, or type your answer after dictation.")
+        self.listening = threading.Thread(target=self.dictate_gap, args=(gap,), daemon=True)
+        self.listening.start()
+
+    def dictate_gap(self, gap):
+        try:
+            transcript = recognize(dictation=True)
+        except (subprocess.SubprocessError, OSError):
+            transcript = ""
+        self.events.put(("gap_review", (gap, transcript)))
+
+    def review_gap(self, gap, transcript):
+        start, end = (datetime.fromisoformat(gap[key]).astimezone() for key in ("start", "end"))
+        answer = simpledialog.askstring(
+            "Unexplained time", f"What were you doing from {start:%H:%M} to {end:%H:%M}?",
+            initialvalue=transcript or "", parent=self.root,
+        )
+        try:
+            if answer and answer.strip():
+                if len(answer.strip()) > 200:
+                    self.detail.set("Use up to 200 characters to describe the activity.")
+                    return
+                self.post("/desktop/gap-confirm", id=gap["id"], detail=answer.strip())
+                self.detail.set("Activity saved. See the Activity page for the result.")
+            elif messagebox.askyesno("Unexplained time", "Dismiss this gap?", parent=self.root):
+                self.post("/desktop/gap-dismiss", id=gap["id"])
+        except (OSError, ValueError):
+            self.detail.set("Could not update the gap. Try again in Activity.")
 
     def listen_for_worklog(self):
         try:
@@ -348,6 +389,13 @@ class OfficeCompanion(Companion):
                 kind, value = self.events.get_nowait()
                 if kind == "spoken":
                     self.pending_voice.discard(value)
+                elif kind == "gap_changed":
+                    if value:
+                        self.gap_button.pack(pady=4)
+                    else:
+                        self.gap_button.pack_forget()
+                elif kind == "gap_review":
+                    self.review_gap(*value)
                 elif kind == "open":
                     self.open(value)
                 elif kind == "worklog_prompt":
