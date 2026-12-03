@@ -147,7 +147,40 @@ class OfficeView:
             f'<section><h2>Open priorities</h2>{shortlist or "<p>No open commitments.</p>"}</section>'
             f'<section><h2>Planning preferences</h2>{settings}</section>'
         )
-        return content + self.waiting_followups(day, rows), self.overview(day, rows, events, active_goals)
+        return (content + self.waiting_followups(day, rows) + self.weekly_review(day, zone, rows),
+                self.overview(day, rows, events, active_goals))
+
+    def weekly_review(self, day, zone, rows):
+        today = dt.date.fromisoformat(day)
+        monday = today - dt.timedelta(days=today.weekday())
+        start, end = office_calendar.local_bounds(monday, zone, 7)
+        with self.tracker.connect() as db:
+            totals, _, _ = activity.report(db, start, end)
+            completed = db.execute("""
+                SELECT t.id, t.title, estimates.minutes
+                FROM tasks t JOIN events e ON e.task_id=t.id
+                LEFT JOIN office_estimates estimates ON estimates.task_id=t.id
+                WHERE t.status='completed' AND e.event='Status changed manually to completed'
+                  AND e.happened>=? AND e.happened<?
+                GROUP BY t.id ORDER BY MAX(e.happened) DESC
+            """, (start.isoformat(), end.isoformat())).fetchall()
+        planned = sum(row["minutes"] or 0 for row in completed)
+        logged = ", ".join(f"{self.esc(kind)} {round(seconds / 60)} min"
+                           for kind, seconds in sorted(totals.items()) if seconds)
+        carryover = [row for row in rows if row["due"] and row["due"] <= day]
+        blockers = [row for row in rows if not office.actionable(row)]
+        next_priorities = [row for row in rows if office.actionable(row)][:5]
+        sections = []
+        for heading, entries in (("Completed", completed), ("Due carryover", carryover),
+                                 ("Waiting or blocked", blockers), ("Upcoming priorities", next_priorities)):
+            items = "".join(f'<li><a href="/task?id={row["id"]}">{self.esc(row["title"])}</a></li>'
+                            for row in entries)
+            sections.append(f"<h3>{heading} ({len(entries)})</h3>" +
+                            (f"<ul>{items}</ul>" if items else "<p>None.</p>"))
+        return (f'<section><details><summary>Weekly review · Week of {monday:%d %b}</summary>'
+                f'<p>Saved estimates for completed commitments: {planned} min.</p>'
+                f'<p>Recorded activity across the week: {logged or "none"}.</p>'
+                + "".join(sections) + '</details></section>')
 
     def priority(self, row, learning):
         esc, form = self.esc, self.form
