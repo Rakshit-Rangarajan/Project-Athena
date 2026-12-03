@@ -26,7 +26,7 @@ from app.office_web import OfficeView
 
 TITLES = {"office": "Office dashboard", "calendar": "Calendar", "goals": "Goals",
           "activity": "Activity", "voice": "Voice"}
-OFFICE_ACTIONS = {"ask", "plan", "preferences", "vote", "estimate", "reset", "capture"}
+OFFICE_ACTIONS = {"ask", "plan", "preferences", "vote", "estimate", "reset", "capture", "forget-vote"}
 LEGACY_GETS = ("/health", "/alerts", "/companion-token", "/task")
 LEGACY_POSTS = ("/tasks", "/status", "/edit", "/reminder", "/snooze",
                 "/settings", "/alert-settings", "/alert-action", "/phrase", "/command")

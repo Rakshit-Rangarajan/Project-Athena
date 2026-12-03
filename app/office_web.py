@@ -118,8 +118,20 @@ class OfficeView:
             'Learn from my priority feedback</label><button>Save preferences</button>')
         with self.tracker.connect() as db:
             scores = office.priority_scores(db)
+            memories = db.execute("""
+                SELECT v.task_id, v.value, t.title FROM office_priority_votes v
+                JOIN tasks t ON t.id=v.task_id AND t.kind=v.kind ORDER BY t.title, t.id
+            """).fetchall()
         signals = ", ".join(f"{name} ({value:+d})" for name, value in sorted(scores.items()) if value)
         settings += f'<p>Learned category adjustments: {esc(signals or "none yet")}</p>'
+        if memories:
+            remembered = "".join(
+                f'<li>{esc(row["title"])} · {"Higher" if row["value"] > 0 else "Lower"} priority'
+                + form("/office/forget-vote",
+                       f'<button name="id" value="{row["task_id"]}">Forget this preference</button>')
+                + '</li>' for row in memories
+            )
+            settings += f'<details><summary>Review learned priorities</summary><ul>{remembered}</ul></details>'
         settings += '<details><summary>Clear learned preferences</summary><p>This clears planning defaults, ' \
                     'priority feedback and pending questions.</p>' + form(
                         "/office/reset", "<button>Clear learning</button>") + "</details>"
@@ -322,6 +334,8 @@ class OfficeView:
                 office.vote(db, int(fields["id"]), fields.get("direction"))
             elif name == "estimate":
                 office.set_estimate(db, int(fields["id"]), fields.get("minutes"))
+            elif name == "forget-vote":
+                db.execute("DELETE FROM office_priority_votes WHERE task_id=?", (int(fields.get("id", "")),))
             elif name == "reset":
                 office.reset_learning(db)
         if name == "plan":
