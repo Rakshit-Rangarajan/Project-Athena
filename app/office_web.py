@@ -29,10 +29,12 @@ class OfficeView:
             active_goals = [goal for goal in goals.all_goals(db, zone, day) if goal["active"]]
         return zone, events, active_goals
 
-    def overview(self, rows, calendar, active_goals):
+    def overview(self, day, rows, calendar, active_goals):
         focus = next((row for row in rows if office.actionable(row)), None)
         now = self.tracker.utc_now().isoformat()
-        meeting = next((event for event in calendar if event["busy"] and event["end"] > now), None)
+        meeting = next((event for event in calendar if event["busy"] and event["start"] >= now), None)
+        overdue = sum(bool(row["due"]) and row["due"] < day for row in rows)
+        due_today = sum(row["due"] == day for row in rows)
         esc = self.esc
         focus_item = (f'<p><a href="/task?id={focus["id"]}">{esc(focus["title"])}</a></p>'
                       if focus else '<p>No actionable commitments.</p>')
@@ -40,10 +42,12 @@ class OfficeView:
                         if meeting else '<p>No upcoming busy blocks today.</p>')
         goal_items = "".join(f'<li>{esc(goal["title"])} · {goal["progress"]}/{goal["target"]}</li>'
                              for goal in active_goals[:3])
-        goals_block = f"<ul>{goal_items}</ul>" if goal_items else "<p>No active goals.</p>"
-        return (f'<h2>Next priority</h2>{focus_item}'
-                f'<h2><a href="/calendar">Next calendar block</a></h2>{meeting_item}'
-                f'<h2><a href="/goals">Active goals</a></h2>{goals_block}')
+        goal_summary = f'<ul>{goal_items}</ul>' if goal_items else '<p>No active goals.</p>'
+        return (f'<h2 id="daily-brief">Daily brief</h2>'
+                f'<p>{due_today} due today · {overdue} overdue</p>'
+                f'<h3>Next priority</h3>{focus_item}'
+                f'<h3><a href="/calendar">Next calendar block</a></h3>{meeting_item}'
+                f'<h3><a href="/goals">Active goals</a></h3>{goal_summary}')
 
     def body(self, *, minutes=None, answer="", followup="", token=""):
         day, prefs, rows = self.data()
@@ -95,7 +99,7 @@ class OfficeView:
             f'<section><h2>Open priorities</h2>{shortlist or "<p>No open commitments.</p>"}</section>'
             f'<section><h2>Planning preferences</h2>{settings}</section>'
         )
-        return content, self.overview(rows, events, active_goals)
+        return content, self.overview(day, rows, events, active_goals)
 
     def priority(self, row, learning):
         esc, form = self.esc, self.form
