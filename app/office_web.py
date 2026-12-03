@@ -74,6 +74,9 @@ class OfficeView:
         day, prefs, rows = self.data()
         zone, events, active_goals = self.schedule(day)
         esc, form = self.esc, self.form
+        saved_day, _, saved_minutes = prefs.get("daily_plan", "").partition(":")
+        if minutes is None and saved_day == day and saved_minutes.isdecimal():
+            minutes = int(saved_minutes)
         focus = prefs.get("focus_minutes", "")
         context = esc(prefs.get("context", ""))
         checked = " checked" if prefs.get("learning", "on") == "on" else ""
@@ -146,7 +149,7 @@ class OfficeView:
             for row in planned)
         waiting = "".join(f'<li><a href="/task?id={row["id"]}">{esc(row["title"])}</a></li>'
                           for row in followups[:5])
-        result = (f'<h3>Suggested time blocks</h3><p>{minutes - remaining} min planned · '
+        result = (f'<h3>Suggested time blocks</h3><p>Recalculated from the current calendar and open commitments when Office loads.</p><p>{minutes - remaining} min planned · '
                   f'{remaining} min unallocated · Workday 09:00–18:00</p>')
         result += f'<ol>{items}</ol>' if items else '<p>No open commitment fits the available time.</p>'
         if waiting:
@@ -203,9 +206,11 @@ class OfficeView:
     def action(self, name, fields):
         if name == "ask":
             return self.ask(fields)
+        plan_day = self.tracker.today() if name == "plan" else None
         with self.tracker.connect() as db:
             if name == "plan":
                 minutes = office.bounded_minutes(fields.get("minutes"), 0, 720, "available focus time")
+                office.set_profile(db, "daily_plan", f"{plan_day}:{minutes}")
                 if fields.get("remember") == "1":
                     office.set_profile(db, "focus_minutes", minutes)
             elif name == "preferences":
