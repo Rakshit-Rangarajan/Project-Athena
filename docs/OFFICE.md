@@ -47,3 +47,7 @@ The Setup EXE and portable ZIP include the app, signed Python 3.12.10 installer,
 - [Microsoft Phi-3 Mini Q4 model and license](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-gguf)
 - [Piper 1.8.0 source and license](https://github.com/OHF-Voice/piper1-gpl/tree/v1.8.0)
 - [Cori Samuel voice model card and Hi-Fi TTS attribution](https://huggingface.co/rhasspy/piper-voices/blob/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US/hifi_tts_92/medium/MODEL_CARD)
+
+## Unscheduled Teams calls
+
+To enable call capture on Windows, add delegated Microsoft Graph `Presence.Read` to the same Entra app, set `ATHENA_TEAMS_PRESENCE=1` before launching Athena, and reconnect Microsoft 365. Tenant consent may be required. Athena checks your own presence about every 30 seconds. After an observed call, open **Activity → Teams calls to review** to adjust or dismiss the estimated interval. Confirming adds a local meeting time entry. Call audio and chat content are not collected. Unconfirmed estimates expire after 14 days. A call missed between samples or during a connectivity interruption can be entered under **Log time**.
