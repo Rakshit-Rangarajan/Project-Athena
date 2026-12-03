@@ -2,18 +2,22 @@
 
 import argparse
 import ctypes
+from datetime import datetime, timedelta
 from ctypes import wintypes
 import os
 from pathlib import Path
 import queue
+import re
 import struct
 import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, simpledialog
 import webbrowser
 
+from app.jira_quick_connect import load_connection
+from app.jira_worklog import JiraClient, JiraError
 from app.local_model import speak_wav
 from companion.windows_alerts import Companion
 
@@ -22,6 +26,16 @@ HOTKEYS = {
     "PALETTE": "Ctrl+Alt+A", "CAPTURE": "Ctrl+Alt+Q", "SNOOZE": "Ctrl+Alt+S",
     "COMPLETE": "Ctrl+Alt+Enter", "VOICE": "Ctrl+Alt+V",
 }
+WORKLOG_COMMAND = "log my work"
+ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-[1-9][0-9]*\b")
+
+
+def suggest_worklog_issue(description):
+    """Return a single explicit issue key, or leave the activity unmapped."""
+    candidates = set(ISSUE_KEY.findall(description.upper()))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 MODIFIERS = {"ctrl": 2, "alt": 1, "shift": 4, "win": 8}
 VOICE_COMMANDS = {
     "plan my day": "/office", "show calendar": "/calendar", "show goals": "/goals",
@@ -86,21 +100,29 @@ def powershell(script, *, environment=None, timeout=15):
         env=environment, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
 
 
-def recognize():
+def recognize(*, dictation=False):
+    if dictation:
+        grammar = '$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); '
+    else:
+        phrases = ','.join(f"'{phrase}'" for phrase in (*VOICE_COMMANDS, WORKLOG_COMMAND))
+        grammar = (
+            "$words = New-Object System.Speech.Recognition.Choices; "
+            f"$words.Add([string[]]@({phrases})); "
+            "$builder = New-Object System.Speech.Recognition.GrammarBuilder; "
+            "$builder.Culture = $engine.RecognizerInfo.Culture; $builder.Append($words); "
+            "$engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder))); "
+        )
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
-        "$words = New-Object System.Speech.Recognition.Choices; "
-        "$words.Add([string[]]@('plan my day','show calendar','show goals','show commitments','show reminders','show activity')); "
-        "$builder = New-Object System.Speech.Recognition.GrammarBuilder; "
-        "$builder.Culture = $engine.RecognizerInfo.Culture; $builder.Append($words); "
-        "$engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder))); "
+        + grammar +
         "$engine.SetInputToDefaultAudioDevice(); "
         "$result = $engine.Recognize([TimeSpan]::FromSeconds(5)); "
         "if ($result -and $result.Confidence -ge 0.55) { Write-Output $result.Text }; "
         "$engine.Dispose()"
     )
-    return powershell(script).stdout.strip().lower()
+    heard = powershell(script).stdout.strip()
+    return heard if dictation else heard.lower()
 
 
 def recognition_action(out):
@@ -108,6 +130,8 @@ def recognition_action(out):
         heard = recognize()
         if heard in VOICE_COMMANDS:
             out.put(("open", VOICE_COMMANDS[heard]))
+        elif heard == WORKLOG_COMMAND:
+            out.put(("worklog_prompt", None))
         else:
             out.put(("info", "No command recognized. Try “show calendar” or “plan my day”."))
     except (subprocess.SubprocessError, OSError):
@@ -238,6 +262,86 @@ class OfficeCompanion(Companion):
             self.post("/desktop/toggle-voice")
             self.detail.set("Spoken reminders toggled. See Voice settings for the current state.")
 
+    def listen_for_worklog(self):
+        try:
+            description = recognize(dictation=True)
+        except (subprocess.SubprocessError, OSError):
+            description = ""
+        self.events.put(("worklog_review", description))
+
+    def review_worklog(self, transcript):
+        description = simpledialog.askstring(
+            "Review work activity", "What were you working on?",
+            initialvalue=transcript, parent=self.root,
+        )
+        if not description or not description.strip():
+            self.detail.set("Work activity review cancelled.")
+            return
+        self.detail.set("Searching Jira for matching issues…")
+        threading.Thread(target=self.find_worklog_issues, args=(description.strip(),), daemon=True).start()
+
+    def find_worklog_issues(self, description):
+        try:
+            connection = load_connection()
+        except Exception:
+            self.events.put(("info", "Saved Jira settings could not be opened. Open Jira Quick Connect."))
+            return
+        if connection is None:
+            self.events.put(("info", "Open Jira Quick Connect from the Start menu to connect Jira."))
+            return
+        client = JiraClient(connection)
+        try:
+            issues = client.find_issues(description, suggest_worklog_issue(description))
+        except (JiraError, KeyError, TypeError) as error:
+            self.events.put(("info", str(error) if isinstance(error, JiraError) else "Unexpected Jira issue response."))
+            return
+        self.events.put(("worklog_matches", (client, description, issues)))
+
+    def confirm_worklog(self, client, description, issues):
+        if not issues:
+            self.detail.set("No Jira issues matched. Try a more specific description or say the issue key.")
+            return
+        if len(issues) == 1:
+            key, title = issues[0]
+        else:
+            choices = "\n".join(f"{number}. {key} — {title}"
+                                for number, (key, title) in enumerate(issues, 1))
+            selection = simpledialog.askinteger(
+                "Choose a Jira issue", choices, minvalue=1, maxvalue=len(issues), parent=self.root,
+            )
+            if selection is None:
+                self.detail.set("Work logging cancelled.")
+                return
+            key, title = issues[selection - 1]
+        minutes = simpledialog.askinteger(
+            "Worklog duration", f"How many minutes did you spend on {key} — {title}?",
+            minvalue=1, maxvalue=1440, parent=self.root,
+        )
+        if minutes is None:
+            self.detail.set("Work logging cancelled.")
+            return
+        started = datetime.now().astimezone() - timedelta(minutes=minutes)
+        if not messagebox.askyesno(
+            "Confirm Jira worklog",
+            f"Log {minutes} minutes on {key} — {title}?\n"
+            f"Start: {started:%Y-%m-%d %H:%M %Z}\n\n{description}",
+            default=messagebox.NO, parent=self.root,
+        ):
+            self.detail.set("Work logging cancelled.")
+            return
+        self.detail.set(f"Submitting worklog to {key}…")
+        threading.Thread(
+            target=self.submit_worklog, args=(client, key, description, minutes, started), daemon=True,
+        ).start()
+
+    def submit_worklog(self, client, key, description, minutes, started):
+        try:
+            worklog = client.log_work(key, description, minutes, started)
+        except (JiraError, KeyError, TypeError):
+            self.events.put(("info", f"Could not confirm the worklog on {key}. Check Jira before trying again."))
+            return
+        self.events.put(("info", f"Logged {minutes} minutes on {key} (worklog {worklog})."))
+
     def drain(self):
         try:
             while True:
@@ -246,6 +350,15 @@ class OfficeCompanion(Companion):
                     self.pending_voice.discard(value)
                 elif kind == "open":
                     self.open(value)
+                elif kind == "worklog_prompt":
+                    self.detail.set("What were you working on? Describe your activity now.")
+                    threading.Thread(
+                        target=self.listen_for_worklog, daemon=True,
+                    ).start()
+                elif kind == "worklog_review":
+                    self.review_worklog(value)
+                elif kind == "worklog_matches":
+                    self.confirm_worklog(*value)
                 elif kind == "action":
                     try:
                         self.hotkey(value)
