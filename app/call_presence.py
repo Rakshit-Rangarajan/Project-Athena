@@ -60,14 +60,13 @@ def pending(db, start, end):
 
 
 def review(db, fields, zone, confirm):
-    row = db.execute("SELECT id FROM office_call_drafts WHERE id = ?", (int(fields["id"]),)).fetchone()
-    if row is None:
+    deleted = db.execute("DELETE FROM office_call_drafts WHERE id = ?", (int(fields["id"]),))
+    if deleted.rowcount == 0:
         return
     if confirm:
         start, end = (datetime.fromisoformat(fields[key]).replace(tzinfo=zone).astimezone(timezone.utc)
                       for key in ("start", "end"))
         activity.log_manual(db, start, end, "meeting", fields.get("detail", "").strip() or "Teams call")
-    db.execute("DELETE FROM office_call_drafts WHERE id = ?", (row["id"],))
 
 
 def monitor(tracker, stop, graph):
