@@ -1,6 +1,7 @@
 """Office dashboard components and assistant actions."""
 
 import datetime as dt
+import json
 from zoneinfo import ZoneInfo
 
 from app import activity, goals, local_model, office, office_calendar
@@ -103,7 +104,7 @@ class OfficeView:
             f'value="{esc(minutes if minutes is not None else focus)}" required></label>'
             '<label class="check"><input type="checkbox" name="remember" value="1"> Remember as my default</label>'
             '<button>Build plan</button>')
-        plan = self.plan(rows, minutes, zone, [event for event in events if event["busy"]]) if minutes is not None else ""
+        plan = self.plan(day, rows, minutes, zone, [event for event in events if event["busy"]]) if minutes is not None else ""
         settings = form("/office/preferences",
             f'<label>Planning preferences<textarea name="context" rows="3" maxlength="600" '
             f'placeholder="Examples: protect mornings for review work, keep check-ins brief">{context}</textarea></label>'
@@ -139,8 +140,9 @@ class OfficeView:
         return (f'<article><div><h3><a href="/task?id={task_id}">{esc(row["title"])}</a></h3>'
                 f'<p>{esc(due)} · {esc(row["kind"])} · {esc(row["status"])}</p>{vote}</div>{estimate}</article>')
 
-    def plan(self, rows, minutes, zone, busy):
-        windows = office.free_windows(self.tracker.utc_now(), zone, busy)
+    def plan(self, day, rows, minutes, zone, busy):
+        now = self.tracker.utc_now()
+        windows = office.free_windows(now, zone, busy)
         planned, remaining, followups = office.build_plan(rows, minutes, windows)
         esc = self.esc
         items = "".join(
@@ -158,7 +160,53 @@ class OfficeView:
             result += '<h3>Calendar commitments</h3><ul>' + ''.join(
                 f'<li>{esc(event["start_label"])} – {esc(event["end_label"])} · {esc(event["title"])}</li>'
                 for event in busy) + '</ul>'
-        return result
+        return self.plan_changes(day, minutes, zone, now, rows, busy, planned) + result
+
+    def plan_changes(self, day, minutes, zone, now, rows, busy, planned):
+        current = {
+            "day": day,
+            "minutes": minutes,
+            "zone": str(zone),
+            "calendar": [[event["start"], event["end"]] for event in busy],
+            "tasks": [[row["id"], row["due"], row["status"], row["minutes"]] for row in rows],
+            "blocks": {str(row["id"]): [row["title"], row["start"].isoformat(), row["end"].isoformat()]
+                       for row in planned},
+        }
+        with self.tracker.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            profile = office.profile(db)
+            previous = json.loads(profile.get("daily_plan_snapshot", "{}"))
+            if profile.get("daily_plan") == f"{day}:{minutes}" and previous != current:
+                office.set_profile(db, "daily_plan_snapshot", json.dumps(current))
+        if previous.get("day") != day or previous.get("zone") != str(zone):
+            return ""
+
+        old = {key: block for key, block in previous["blocks"].items()
+               if dt.datetime.fromisoformat(block[2]) > now}
+        new = current["blocks"]
+        changes = []
+        for key, (title, start, end) in new.items():
+            if key not in old:
+                changes.append(f"{title} added at {dt.datetime.fromisoformat(start):%H:%M}.")
+            elif old[key][1:] != [start, end]:
+                changes.append(f"{title} moved from {dt.datetime.fromisoformat(old[key][1]):%H:%M} "
+                               f"to {dt.datetime.fromisoformat(start):%H:%M}.")
+        for key, (title, _, _) in old.items():
+            if key not in new:
+                changes.append(f"{title} removed from the remaining plan.")
+        if not changes:
+            return ""
+        reasons = []
+        for field, reason in (
+            ("calendar", "Busy calendar blocks changed"),
+            ("tasks", "Commitments, deadlines, estimates, or priorities changed"),
+            ("minutes", "The focus budget changed"),
+        ):
+            if previous[field] != current[field]:
+                reasons.append(reason)
+        explanation = ". ".join(reasons or ["The remaining workday was recalculated from the current time"])
+        items = "".join(f"<li>{self.esc(change)}</li>" for change in changes)
+        return f"<h3>Plan changes</h3><p>{self.esc(explanation)}.</p><ul>{items}</ul>"
 
     def ask(self, fields):
         token = fields.get("dialogue") or None
