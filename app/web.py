@@ -55,7 +55,7 @@ def graph_worker(stop, graph):
                 graph.error = str(exc)
             except (requests.RequestException, OSError, KeyError):
                 graph.error = "The Microsoft calendar could not be refreshed. Athena will retry."
-        stop.wait(300)
+        stop.wait(30)
 
 
 def reply(item):
@@ -205,6 +205,21 @@ def create_app(port=49173):
     @app.get("/office")
     def office_view():
         return page("office", office_view_logic.body())
+
+    @app.get("/office/live-plan", include_in_schema=False)
+    def office_live_plan(revision: str = ""):
+        day, prefs, rows = office_view_logic.data()
+        saved_day, _, saved_minutes = prefs.get("daily_plan", "").partition(":")
+        minutes = int(saved_minutes) if saved_day == day and saved_minutes.isdecimal() else None
+        zone, events, _ = office_view_logic.schedule(day)
+        _, fragment = office_view_logic.live_plan(day, minutes, zone, rows, events, revision)
+        if fragment is None:
+            return Response(status_code=204)
+        return Response(fragment, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/assets/focus-plan.js", include_in_schema=False)
+    def focus_plan_script():
+        return Response(Path(__file__).with_name("focus-plan.js").read_bytes(), media_type="text/javascript")
 
     @app.get("/goals")
     def goals_view():
